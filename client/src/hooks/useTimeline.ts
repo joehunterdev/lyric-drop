@@ -40,6 +40,7 @@ interface UseTimelineReturn {
   addLyricSection: (startTime?: number, endTime?: number) => void
   removeLyricSection: (id: string) => void
   updateLyricSection: (id: string, updates: Partial<LyricSection>) => void
+  moveLyricSection: (id: string, startTime: number) => void
   selectLyricSection: (id: string | null) => void
   
   // Bulk operations
@@ -557,6 +558,24 @@ export function useTimeline(currentTime: number = 0, mediaDuration: number = 0):
     })
   }, [])
   
+  // Slide a section and the lines inside it to a new start, keeping their timing
+  const moveLyricSection = useCallback((id: string, startTime: number) => {
+    const section = lyricSections.find(s => s.id === id)
+    if (!section) return
+    const delta = startTime - section.startTime
+    if (delta === 0) return
+
+    setSegments(prev => sortSegmentsByTime(prev.map(seg =>
+      seg.startTime >= section.startTime && seg.endTime <= section.endTime
+        ? updateSegmentTiming(seg, seg.startTime + delta, seg.endTime + delta)
+        : seg
+    )))
+    setLyricSections(prev => prev
+      .map(s => s.id === id ? { ...s, startTime: s.startTime + delta, endTime: s.endTime + delta } : s)
+      .sort((a, b) => a.startTime - b.startTime)
+    )
+  }, [lyricSections])
+
   const selectLyricSection = useCallback((id: string | null) => {
     setSelectedSectionId(id)
     // Deselect segment when selecting a section
@@ -581,6 +600,7 @@ export function useTimeline(currentTime: number = 0, mediaDuration: number = 0):
     addLyricSection,
     removeLyricSection,
     updateLyricSection,
+    moveLyricSection,
     selectLyricSection,
     importLyrics,
     appendLyrics,

@@ -6,7 +6,7 @@ import {
   revokeVideoUrl,
   getVideoDuration,
   getAudioDuration,
-  isValidVideoFile,
+  validateVideoFile,
   validateAudioFile,
   logger,
 } from '@/utils'
@@ -117,8 +117,9 @@ export function useMediaPlayer(): UseMediaPlayerReturn {
   const loadVideo = useCallback(async (file: File) => {
     logger.info('Loading video:', file.name)
 
-    if (!isValidVideoFile(file)) {
-      throw new Error('Invalid video format. Please use MP4, WebM, or OGG.')
+    const validation = validateVideoFile(file)
+    if (!validation.valid) {
+      throw new Error(validation.error)
     }
 
     await loadMedia(file, getVideoDuration)

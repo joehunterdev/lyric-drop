@@ -50,6 +50,7 @@ interface TimelineProps {
   onInsertSpacer: (atTime: number, duration?: number) => void
   onSelectSection: (id: string | null) => void
   onUpdateSection: (id: string, updates: Partial<LyricSection>) => void
+  onMoveSection: (id: string, startTime: number) => void
   onAddSection: (startTime: number, endTime: number) => void
   onSeek: (time: number) => void
   /** Pressing the timeline stops playback */
@@ -95,6 +96,7 @@ export function Timeline({
   onInsertSpacer,
   onSelectSection,
   onUpdateSection,
+  onMoveSection,
   onAddSection,
   onSeek,
   onPause,
@@ -711,8 +713,9 @@ export function Timeline({
               // Calculate bounds based on adjacent sections
               const prevSection = lyricSections[index - 1]
               const nextSection = lyricSections[index + 1]
-              const minTime = prevSection ? prevSection.endTime : 0
-              const maxTime = nextSection ? nextSection.startTime : duration
+              // Kept inside the visible (trimmed) range too, so an edge can't be dragged out of reach
+              const minTime = Math.max(prevSection ? prevSection.endTime : 0, viewStart)
+              const maxTime = Math.min(nextSection ? nextSection.startTime : duration, viewEnd)
               
               return (
                 <TimelineLyricSection
@@ -724,6 +727,7 @@ export function Timeline({
                   maxTime={maxTime}
                   onSelect={onSelectSection}
                   onUpdate={onUpdateSection}
+                  onMove={onMoveSection}
                 />
               )
             })}

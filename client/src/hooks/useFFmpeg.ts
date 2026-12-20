@@ -25,8 +25,15 @@ interface UseFFmpegReturn {
   isLoading: boolean
   progress: TranscodeProgress
   loadFFmpeg: () => Promise<boolean>
-  transcodeToMp4: (file: File) => Promise<File | null>
+  transcodeToMp4: (file: File, options?: TranscodeOptions) => Promise<File | null>
+  /** Stop a running conversion; transcodeToMp4 then resolves to null */
+  cancel: () => void
   isFormatSupported: (file: File) => boolean
+}
+
+interface TranscodeOptions {
+  /** x264 speed preset - 'ultrafast' trades file size for speed (WASM encoding is slow) */
+  preset?: 'ultrafast' | 'veryfast' | 'fast' | 'medium'
 }
 
 // Formats that browsers can play natively
@@ -59,9 +66,10 @@ export function useFFmpeg(): UseFFmpegReturn {
       ffmpegRef.current = ffmpeg
 
       ffmpeg.on('progress', ({ progress: p }) => {
+        // ffmpeg.wasm can report values outside 0-1 when it misreads the duration
         setProgress(prev => ({
           ...prev,
-          progress: Math.round(p * 100),
+          progress: Math.round(Math.min(Math.max(p, 0), 1) * 100),
         }))
       })
 
@@ -115,7 +123,7 @@ export function useFFmpeg(): UseFFmpegReturn {
   }, [])
 
   // Transcode video to MP4
-  const transcodeToMp4 = useCallback(async (file: File): Promise<File | null> => {
+  const transcodeToMp4 = useCallback(async (file: File, options: TranscodeOptions = {}): Promise<File | null> => {
     // Ensure FFmpeg is loaded
     if (!ffmpegRef.current) {
       const loaded = await loadFFmpeg()
@@ -144,13 +152,14 @@ export function useFFmpeg(): UseFFmpegReturn {
         message: 'Transcoding to MP4...',
       }))
 
-      // Transcode to MP4 with H.264
-      // Using fast preset for speed, CRF 23 for decent quality
+      // Transcode to MP4 with H.264, CRF 23 for decent quality.
+      // yuv420p: 10-bit sources (iPhone HDR) would otherwise come out 10-bit, which browsers won't play.
       await ffmpeg.exec([
         '-i', inputName,
         '-c:v', 'libx264',
-        '-preset', 'fast',
+        '-preset', options.preset ?? 'fast',
         '-crf', '23',
+        '-pix_fmt', 'yuv420p',
         '-c:a', 'aac',
         '-b:a', '128k',
         '-movflags', '+faststart',  // Enable streaming
@@ -194,12 +203,21 @@ export function useFFmpeg(): UseFFmpegReturn {
     }
   }, [loadFFmpeg])
 
+  // Terminating kills the worker, so the next conversion loads a fresh one
+  const cancel = useCallback(() => {
+    ffmpegRef.current?.terminate()
+    ffmpegRef.current = null
+    setIsLoaded(false)
+    setProgress({ status: TranscodeStatus.IDLE, progress: 0, message: '' })
+  }, [])
+
   return {
     isLoaded,
     isLoading,
     progress,
     loadFFmpeg,
     transcodeToMp4,
+    cancel,
     isFormatSupported,
   }
 }

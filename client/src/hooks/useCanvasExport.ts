@@ -98,6 +98,8 @@ export function useCanvasExport({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const animationFrameRef = useRef<number | null>(null)
   const isExportingRef = useRef(false)
+  /** Removes the export's visibility listener and end-of-range timer */
+  const stopWatchersRef = useRef<(() => void) | null>(null)
 
   /**
    * Start export process
@@ -356,6 +358,20 @@ export function useCanvasExport({
         throw new Error('Could not play media - check browser autoplay settings')
       }
 
+      // Stop at the end of the trimmed range (or when the media ends). Runs from both the
+      // render loop and a timer, so it still fires if animation frames stop.
+      const checkFinished = () => {
+        if (!isExportingRef.current || mediaRecorder.state === 'inactive') return true
+        if (!media.ended && media.currentTime < rangeEnd) return false
+        console.log('[Export] Reached end of range, stopping recorder')
+        stopWatchersRef.current?.()
+        media.pause()
+        mediaRecorder.stop()
+        // Don't set isExportingRef.current = false here!
+        // The onstop callback needs it to be true to trigger download
+        return true
+      }
+
       // Animation loop - draw frames to canvas. Redraw every frame even for a
       // still image: captureStream only emits frames when the canvas is painted.
       const renderLoop = () => {
@@ -368,29 +384,47 @@ export function useCanvasExport({
           overlay,
         })
 
-        // Update progress
-        const progressPercent = Math.max(0, Math.min(100,
-          Math.round(((media.currentTime - rangeStart) / rangeLength) * 100)
-        ))
-        setProgress(prev => ({
-          ...prev,
-          progress: progressPercent,
-          message: `Recording... ${progressPercent}%`,
-        }))
-
-        // Check if media ended or reached the end of the trimmed range
-        if (media.ended || media.currentTime >= rangeEnd) {
-          console.log('[Export] Media ended, stopping recorder')
-          media.pause()
-          mediaRecorder.stop()
-          // Don't set isExportingRef.current = false here!
-          // The onstop callback needs it to be true to trigger download
-          return
+        if (mediaRecorder.state === 'recording') {
+          const progressPercent = Math.max(0, Math.min(100,
+            Math.round(((media.currentTime - rangeStart) / rangeLength) * 100)
+          ))
+          setProgress(prev => ({
+            ...prev,
+            progress: progressPercent,
+            message: `Recording... ${progressPercent}%`,
+          }))
         }
 
+        if (checkFinished()) return
         animationFrameRef.current = requestAnimationFrame(renderLoop)
       }
 
+      // Browsers stop animation frames in a hidden tab (or a locked phone) while the audio
+      // keeps playing - the recording would run past the range on a frozen frame. Pause
+      // playback and recording while hidden, carry on when the tab is visible again.
+      const handleVisibility = () => {
+        if (!isExportingRef.current || mediaRecorder.state === 'inactive') return
+        if (document.hidden) {
+          media.pause()
+          if (mediaRecorder.state === 'recording') mediaRecorder.pause()
+          setProgress(prev => ({ ...prev, message: 'Paused - return to this tab to finish exporting' }))
+        } else if (mediaRecorder.state === 'paused') {
+          mediaRecorder.resume()
+          void media.play().catch(error => logger.error('Export resume failed:', error))
+          if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current)
+          animationFrameRef.current = requestAnimationFrame(renderLoop)
+        }
+      }
+      document.addEventListener('visibilitychange', handleVisibility)
+      const watchdog = window.setInterval(checkFinished, 250)
+      stopWatchersRef.current = () => {
+        document.removeEventListener('visibilitychange', handleVisibility)
+        clearInterval(watchdog)
+        stopWatchersRef.current = null
+      }
+
+      // Already hidden (e.g. the tab was switched during the seek)
+      handleVisibility()
       animationFrameRef.current = requestAnimationFrame(renderLoop)
 
     } catch (error) {
@@ -409,6 +443,7 @@ export function useCanvasExport({
    */
   const cancelExport = useCallback(() => {
     isExportingRef.current = false
+    stopWatchersRef.current?.()
 
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current)

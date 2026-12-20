@@ -29,6 +29,18 @@ export function parseTimeToSeconds(timeString: string): number {
   return 0
 }
 
+const UNDECODABLE_VIDEO_MESSAGE =
+  "Your browser can't play this video's codec (common with iPhone HEVC or ProRes .mov files). " +
+  'Convert it to MP4 (H.264) with HandBrake (free) or CloudConvert, or try it in Safari.'
+
+/** The browser opened the file but can't decode its video - it needs converting */
+export class UndecodableVideoError extends Error {
+  constructor() {
+    super(UNDECODABLE_VIDEO_MESSAGE)
+    this.name = 'UndecodableVideoError'
+  }
+}
+
 /**
  * Read the duration of a video or audio File via a detached media element
  */
@@ -39,13 +51,19 @@ function getMediaDuration(file: File, kind: 'video' | 'audio'): Promise<number> 
 
     media.onloadedmetadata = () => {
       URL.revokeObjectURL(media.src)
+      // A container the browser opens but whose video codec it can't decode
+      // (e.g. HEVC or ProRes in a .mov) loads with no picture - reject it
+      if (media instanceof HTMLVideoElement && (!media.videoWidth || !media.videoHeight)) {
+        reject(new UndecodableVideoError())
+        return
+      }
       logger.debug(`${kind} duration:`, media.duration)
       resolve(media.duration)
     }
 
     media.onerror = () => {
       URL.revokeObjectURL(media.src)
-      reject(new Error(`Failed to load ${kind} metadata`))
+      reject(kind === 'video' ? new UndecodableVideoError() : new Error('Failed to load audio metadata'))
     }
 
     media.src = URL.createObjectURL(file)
@@ -78,50 +96,6 @@ export function createVideoUrl(file: File): string {
  */
 export function revokeVideoUrl(url: string): void {
   URL.revokeObjectURL(url)
-}
-
-/**
- * Validate if file is a supported video format
- * Accepts common video formats - browser may or may not be able to play them
- */
-export function isValidVideoFile(file: File): boolean {
-  const validTypes = [
-    'video/mp4',
-    'video/webm', 
-    'video/ogg',
-    'video/quicktime',    // .mov
-    'video/x-msvideo',    // .avi
-    'video/x-matroska',   // .mkv
-    'video/x-m4v',        // .m4v
-  ]
-  
-  // Check MIME type
-  if (validTypes.includes(file.type)) {
-    return true
-  }
-  
-  // Fallback: check file extension for files with empty/generic MIME
-  const ext = '.' + file.name.split('.').pop()?.toLowerCase()
-  const validExtensions = ['.mp4', '.webm', '.ogg', '.mov', '.avi', '.mkv', '.m4v']
-  return validExtensions.includes(ext)
-}
-
-/**
- * Check if file is a browser-native format that can be exported via Canvas
- * Only MP4 (H.264) and WebM are reliably supported for Canvas export
- */
-export function isExportableFormat(file: File): boolean {
-  const exportableTypes = [
-    'video/mp4',
-    'video/webm',
-  ]
-  
-  if (exportableTypes.includes(file.type)) {
-    return true
-  }
-  
-  const ext = '.' + file.name.split('.').pop()?.toLowerCase()
-  return ['.mp4', '.webm'].includes(ext)
 }
 
 /**
