@@ -72,7 +72,7 @@ function dragBox(mode: DragMode, start: LyricBox, dx: number, dy: number): Lyric
 }
 
 /**
- * Outlined, draggable/resizable lyric area drawn over the image-mode preview.
+ * Outlined, draggable/resizable lyric area drawn over the stage preview (image or video).
  * Must be placed in a container that exactly matches the frame's aspect ratio.
  */
 export function LyricBoxEditor({ box, onChange, isPlaying, showHint }: LyricBoxEditorProps) {

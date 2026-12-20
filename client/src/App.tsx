@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { Settings, FileText, Palette } from 'lucide-react'
 
-import { useMediaPlayer, useImageBackground, useTimeline, useCanvasExport, useWaveform, useMediaQuery, useViewportInsets, useFFmpeg, DESKTOP_QUERY } from '@/hooks'
+import { useMediaPlayer, useImageBackground, useTimeline, useCanvasExport, useWaveform, useMediaQuery, useViewportInsets, useFFmpeg, useKeyboardShortcuts, useProjectFile, DESKTOP_QUERY } from '@/hooks'
 import type { ExportSource } from '@/hooks/useCanvasExport'
 import { SettingsProvider, OverlayProvider, useOverlay, useSettings } from '@/contexts'
 import { VideoPlayer } from '@/components/VideoPlayer'
@@ -10,13 +10,13 @@ import { Timeline, RetimePanel } from '@/components/Timeline'
 import { LyricEditor, LyricStrip } from '@/components/LyricEditor'
 import { StylePanel } from '@/components/StylePanel'
 import { ExportButton, ExportProgress } from '@/components/ExportButton'
-import { Sidebar, LanguageNav, type AppView } from '@/components/layout'
+import { Sidebar, LanguageNav, ShortcutsDialog, type AppView } from '@/components/layout'
 import { VideoConverter, ConversionOverlay } from '@/components/VideoConverter'
 import { Button } from '@/components/ui/button'
 import { DockedSheet, type SheetSnap } from '@/components/ui/docked-sheet'
 import { NewTabLink } from '@/components/ui/new-tab-link'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { SourceMode, OutputFormat, ImageFit, ExportStatus, StageSize } from '@/types'
+import { SourceMode, OutputFormat, ImageFit, ExportStatus, StageSize, SegmentType } from '@/types'
 import type { TrimRange } from '@/types'
 import {
   isImageFile,
@@ -26,11 +26,13 @@ import {
   getVideoDuration,
   UndecodableVideoError,
 } from '@/utils'
-import type { RetimeOptions } from '@/utils'
+import type { RetimeOptions, ProjectData } from '@/utils'
 import './index.css'
 
 /** Shown in the paused preview when no lyric is selected or on screen */
 const SAMPLE_LYRIC = 'Sample lyric line'
+/** One frame at 30 fps - what , and . step the playhead by */
+const FRAME_STEP = 1 / 30
 
 function AppContent() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -49,7 +51,7 @@ function AppContent() {
   const [sourceMode, setSourceMode] = useState<SourceMode>(SourceMode.VIDEO)
   const [outputFormat, setOutputFormat] = useState<OutputFormat>(OutputFormat.REEL)
   const [imageFit, setImageFit] = useState<ImageFit>(ImageFit.COVER)
-  const { style, lyricBoxes } = useOverlay()
+  const { style, lyricBoxes, setStyle, setLyricBox } = useOverlay()
   const { settings } = useSettings()
   const lyricBox = lyricBoxes[outputFormat]
 
@@ -164,8 +166,8 @@ function AppContent() {
   const exportSource = useMemo<ExportSource>(() => (
     sourceMode === SourceMode.IMAGE
       ? { kind: 'image', image, format: outputFormat, fit: imageFit, overlay: { style, box: lyricBox } }
-      : { kind: 'video' }
-  ), [sourceMode, image, outputFormat, imageFit, style, lyricBox])
+      : { kind: 'video', style, lyricBoxes }
+  ), [sourceMode, image, outputFormat, imageFit, style, lyricBox, lyricBoxes])
 
   const {
     segments,
@@ -187,9 +189,41 @@ function AppContent() {
     moveLyricSection,
     selectLyricSection,
     retimeFromSegment,
-    undoRetime,
-    canUndoRetime,
+    replaceAll,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
   } = useTimeline(mediaState.currentTime, mediaState.duration)
+
+  // Project file: lyrics, timing and look, saved to disk and opened again later.
+  // The media isn't in the file - only its name and length, to spot a mismatch.
+  const isTrimmed = trim.start > 0 || (trim.end > 0 && trim.end < mediaState.duration)
+  const project = useMemo<ProjectData>(() => ({
+    segments,
+    lyricSections,
+    style,
+    lyricBoxes,
+    outputFormat,
+    imageFit,
+    trim: isTrimmed ? trim : null,
+    media: mediaState.file ? { name: mediaState.file.name, duration: mediaState.duration } : null,
+  }), [segments, lyricSections, style, lyricBoxes, outputFormat, imageFit, isTrimmed, trim, mediaState.file, mediaState.duration])
+
+  const applyProject = useCallback((opened: ProjectData) => {
+    replaceAll({ segments: opened.segments, lyricSections: opened.lyricSections })
+    setStyle(opened.style)
+    for (const format of Object.values(OutputFormat)) setLyricBox(format, opened.lyricBoxes[format])
+    setOutputFormat(opened.outputFormat)
+    setImageFit(opened.imageFit)
+    // The export range belongs to the loaded media, so it only comes back with media loaded
+    if (opened.trim && mediaState.url) {
+      const end = Math.min(opened.trim.end, mediaState.duration)
+      if (opened.trim.start < end) handleTrimChange({ start: opened.trim.start, end })
+    }
+  }, [replaceAll, setStyle, setLyricBox, mediaState.url, mediaState.duration, handleTrimChange])
+
+  const { saveProject, openProject } = useProjectFile({ project, onOpen: applyProject })
 
   const sampleText = segments.find(seg => seg.id === selectedSegmentId)?.text || SAMPLE_LYRIC
 
@@ -254,22 +288,54 @@ function AppContent() {
     return () => cancelAnimationFrame(frame)
   }, [mediaState.isPlaying, isExporting, isTrimActive, trim.end, mediaRef, seek])
 
-  // Spacebar plays/pauses - except while typing or on a focused control (space
-  // already activates those), and never mid-export since export drives playback
-  useEffect(() => {
-    if (currentView !== 'editor' || isExporting) return
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return
-      const target = e.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, button, a, [contenteditable="true"], [role="slider"], [role="tab"], [role="menuitem"]')) return
-      e.preventDefault()
-      togglePlayback()
-    }
+  const seekBy = (delta: number) => {
+    if (!mediaState.isLoaded) return
+    seek(Math.max(0, Math.min(mediaState.duration, mediaState.currentTime + delta)))
+  }
 
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentView, isExporting, togglePlayback])
+  // Up/Down walk the lyric lines (gaps skipped); with none selected they start from the playhead
+  const selectAdjacentLine = (direction: 1 | -1) => {
+    const lines = segments.filter(seg => seg.type === SegmentType.LYRIC)
+    if (lines.length === 0) return
+    const index = lines.findIndex(seg => seg.id === selectedSegmentId)
+    const next = index !== -1
+      ? lines[Math.max(0, Math.min(lines.length - 1, index + direction))]
+      : direction === 1
+        ? lines.find(seg => seg.startTime >= mediaState.currentTime) ?? lines[lines.length - 1]
+        : [...lines].reverse().find(seg => seg.startTime < mediaState.currentTime) ?? lines[0]
+    selectSegment(next.id)
+    if (mediaState.isLoaded) seek(next.startTime)
+  }
+
+  const deleteSelection = () => {
+    if (selectedSegmentId) removeSegment(selectedSegmentId)
+    else if (selectedSectionId) removeLyricSection(selectedSectionId)
+  }
+
+  // Editor shortcuts. They step aside while typing or on a focused control, and pause
+  // mid-export (export drives playback) and while the shortcuts list is open.
+  useKeyboardShortcuts([
+    { keys: ['mod+z'], run: undo, repeat: true },
+    { keys: ['mod+shift+z', 'mod+y'], run: redo, repeat: true },
+    { keys: ['Space'], run: togglePlayback },
+    { keys: ['ArrowLeft'], run: () => seekBy(-1), repeat: true },
+    { keys: ['ArrowRight'], run: () => seekBy(1), repeat: true },
+    { keys: ['shift+ArrowLeft'], run: () => seekBy(-5), repeat: true },
+    { keys: ['shift+ArrowRight'], run: () => seekBy(5), repeat: true },
+    { keys: [','], run: () => seekBy(-FRAME_STEP), repeat: true },
+    { keys: ['.'], run: () => seekBy(FRAME_STEP), repeat: true },
+    { keys: ['Home'], run: () => mediaState.isLoaded && seek(trim.start) },
+    { keys: ['End'], run: () => mediaState.isLoaded && seek(trim.end || mediaState.duration) },
+    { keys: ['ArrowUp'], run: () => selectAdjacentLine(-1), repeat: true },
+    { keys: ['ArrowDown'], run: () => selectAdjacentLine(1), repeat: true },
+    { keys: ['Delete', 'Backspace'], run: deleteSelection },
+    { keys: ['Escape'], run: () => { selectSegment(null); selectLyricSection(null) } },
+    { keys: ['+', '='], run: () => setZoom(timelineState.zoom + 0.5), repeat: true },
+    { keys: ['-', '_'], run: () => setZoom(timelineState.zoom - 0.5), repeat: true },
+    { keys: ['?'], run: () => setShortcutsOpen(true) },
+  ], { enabled: currentView === 'editor' && !isExporting && !shortcutsOpen })
 
   // Mobile: a tap on the stage that only dismisses the docked panel or swaps the toolbar
   // back to the stage icons must not also play/pause. Whether the tap does that is decided
@@ -329,6 +395,8 @@ function AppContent() {
       onAddLyricSection={addLyricSection}
       onRemoveLyricSection={removeLyricSection}
       onSelectSection={selectLyricSection}
+      onSaveProject={saveProject}
+      onOpenProject={openProject}
     />
   )
   const stylePanel = <StylePanel isImageMode={sourceMode === SourceMode.IMAGE} embedded={!isDesktop} />
@@ -462,10 +530,12 @@ function AppContent() {
                     mediaRef={mediaRef}
                     mediaState={mediaState}
                     activeSegment={activeSegment}
+                    sampleText={sampleText}
                     onLoadFile={loadStageFile}
                     onTogglePlayPause={handleStageTap}
                     onSeek={seek}
                     stageSize={stageSize}
+                    menuSlot={menuSlot}
                   />
                 )}
               </div>
@@ -515,8 +585,11 @@ function AppContent() {
                   onSeek={seek}
                   onPause={pause}
                   onZoom={setZoom}
-                  onUndoRetime={undoRetime}
-                  canUndoRetime={canUndoRetime}
+                  onUndo={undo}
+                  onRedo={redo}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  onShowShortcuts={() => setShortcutsOpen(true)}
                   retimeOpen={isDesktop ? desktopRetimeOpen : mobileSheet === 'retime'}
                   onRetimeToggle={() => (isDesktop ? setDesktopRetimeOpen(open => !open) : toggleMobileSheet('retime'))}
                   retimePanel={isDesktop ? retimePanel(false) : undefined}
@@ -602,6 +675,8 @@ function AppContent() {
         )}
       </main>
 
+      {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+
       {convertingFile && (
         <ConversionOverlay
           fileName={convertingFile}
@@ -614,7 +689,7 @@ function AppContent() {
       {/* Footer */}
       <footer className="border-t border-border px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] mt-auto bg-[rgba(0,0,0,0.8)]">
         <div className="max-w-7xl mx-auto text-center text-sm text-muted-foreground">
-          <span className="text-primary font-semibold">Lyric Drop</span> v0.2.9 • Built by{' '}
+          <span className="text-primary font-semibold">Lyric Drop</span> v{__APP_VERSION__} • Built by{' '}
           <NewTabLink
             href="https://joehunter.es"
             className="text-primary hover:text-primary/80 transition-colors"

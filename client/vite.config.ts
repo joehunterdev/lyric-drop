@@ -18,12 +18,20 @@ function readCsp(): string | undefined {
   }
 }
 
+// The monorepo root package.json carries the app version (client/package.json stays 0.0.0)
+const appVersion: string = JSON.parse(
+  readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')
+).version
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   
   return {
     plugins: [react(), tailwindcss()],
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

@@ -4,10 +4,6 @@ import {
   Upload,
   ImageIcon,
   Music,
-  AlignHorizontalJustifyCenter,
-  AlignVerticalJustifyCenter,
-  RotateCcw,
-  Smartphone,
   RectangleVertical,
   Crop,
   Move,
@@ -18,10 +14,9 @@ import { BottomSheet } from '@/components/ui/bottom-sheet'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { PlaybackControls } from '@/components/VideoPlayer/PlaybackControls'
 import { StagePlayButton } from '@/components/VideoPlayer/StagePlayButton'
-import { LyricBoxEditor } from './LyricBoxEditor'
-import { SafeZoneOverlay } from './SafeZoneOverlay'
+import { LyricBoxEditor, LyricBoxControls, SafeZoneOverlay } from '@/components/LyricBox'
 import { useOverlay } from '@/contexts'
-import { useFontsVersion } from '@/hooks'
+import { useFontsVersion, useFileDrop } from '@/hooks'
 import { cn } from '@/utils/cn'
 import {
   renderFrame,
@@ -143,6 +138,18 @@ export function ImageStage({
       }
     },
     []
+  )
+
+  // The empty stage also takes a dropped image or video
+  const { isDragging, dropProps } = useFileDrop(
+    async (file: File) => {
+      try {
+        await onLoadStageFile(file)
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Failed to load file')
+      }
+    },
+    { disabled: !!image }
   )
 
   // Mobile: one row of icons, each pulls up a slide panel. It lives in the timeline
@@ -267,43 +274,14 @@ export function ImageStage({
           </Button>
         )}
         {sheet === 'box' && (
-          <div className="flex flex-col gap-2">
-            <Button
-              variant="outline"
-              className="justify-start"
-              onClick={() => onLyricBoxChange({ ...lyricBox, x: (1 - lyricBox.width) / 2 })}
-            >
-              <AlignHorizontalJustifyCenter className="w-4 h-4 mr-2" />
-              Centre horizontally
-            </Button>
-            <Button
-              variant="outline"
-              className="justify-start"
-              onClick={() => onLyricBoxChange({ ...lyricBox, y: (1 - lyricBox.height) / 2 })}
-            >
-              <AlignVerticalJustifyCenter className="w-4 h-4 mr-2" />
-              Centre vertically
-            </Button>
-            <Button
-              variant="outline"
-              className="justify-start"
-              onClick={() => onLyricBoxChange(OUTPUT_FORMATS[format].lyricBox)}
-            >
-              <RotateCcw className="w-4 h-4 mr-2" />
-              Reset lyric box
-            </Button>
-            {format === OutputFormat.REEL && (
-              <Button
-                variant={showSafeZones ? 'secondary' : 'outline'}
-                className="justify-start"
-                onClick={() => setShowSafeZones(on => !on)}
-                aria-pressed={showSafeZones}
-              >
-                <Smartphone className="w-4 h-4 mr-2" />
-                Safe zones
-              </Button>
-            )}
-          </div>
+          <LyricBoxControls
+            variant="sheet"
+            format={format}
+            box={lyricBox}
+            onChange={onLyricBoxChange}
+            showSafeZones={showSafeZones}
+            onShowSafeZonesChange={setShowSafeZones}
+          />
         )}
       </BottomSheet>
 
@@ -333,49 +311,14 @@ export function ImageStage({
 
       {/* Lyric box position */}
       {image && (
-        <div className="hidden lg:flex items-center gap-1 -mt-2">
-          <span className="text-xs text-muted-foreground mr-1">Lyric box</span>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={() => onLyricBoxChange({ ...lyricBox, x: (1 - lyricBox.width) / 2 })}
-            title="Centre horizontally"
-          >
-            <AlignHorizontalJustifyCenter className="w-4 h-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={() => onLyricBoxChange({ ...lyricBox, y: (1 - lyricBox.height) / 2 })}
-            title="Centre vertically"
-          >
-            <AlignVerticalJustifyCenter className="w-4 h-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={() => onLyricBoxChange(OUTPUT_FORMATS[format].lyricBox)}
-            title="Reset lyric box"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </Button>
-          {format === OutputFormat.REEL && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className={cn('h-7 ml-auto', showSafeZones && 'bg-muted text-foreground')}
-              onClick={() => setShowSafeZones(on => !on)}
-              aria-pressed={showSafeZones}
-              title="Show where Instagram / TikTok UI covers the frame"
-            >
-              <Smartphone className="w-4 h-4 mr-1" />
-              Safe zones
-            </Button>
-          )}
-        </div>
+        <LyricBoxControls
+          variant="toolbar"
+          format={format}
+          box={lyricBox}
+          onChange={onLyricBoxChange}
+          showSafeZones={showSafeZones}
+          onShowSafeZonesChange={setShowSafeZones}
+        />
       )}
 
       {/* Stage - sized to the exact frame aspect so the lyric box overlay lines up.
@@ -426,12 +369,21 @@ export function ImageStage({
 
         {!image && (
           <div
-            className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center text-muted-foreground cursor-pointer hover:bg-card/50 transition-colors"
+            className={cn(
+              'absolute inset-0 flex flex-col items-center justify-center px-6 text-center text-muted-foreground cursor-pointer hover:bg-card/50 transition-colors',
+              isDragging && 'bg-primary/10 text-foreground ring-2 ring-inset ring-primary'
+            )}
             onClick={() => stageInputRef.current?.click()}
+            {...dropProps}
           >
-            <Upload className="w-12 h-12 mb-4" />
+            <Upload className={cn('w-12 h-12 mb-4', isDragging && 'text-primary')} />
             <p className="text-lg font-medium">
-              <span className="lg:hidden">Tap</span><span className="hidden lg:inline">Click</span> to upload image or video
+              {isDragging ? 'Drop to upload' : (
+                <>
+                  <span className="lg:hidden">Tap</span>
+                  <span className="hidden lg:inline">Click or drag</span> to upload image or video
+                </>
+              )}
             </p>
             <p className="text-sm text-muted-foreground mt-1">
               <ImageIcon className="w-3 h-3 inline mr-1" />

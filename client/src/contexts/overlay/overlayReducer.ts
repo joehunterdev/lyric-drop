@@ -1,4 +1,4 @@
-import { DEFAULT_LYRIC_STYLE, OUTPUT_FORMATS, logger } from '@/utils'
+import { DEFAULT_LYRIC_STYLE, OUTPUT_FORMATS, logger, withStyleDefaults } from '@/utils'
 import type { OutputFormat } from '@/types/enums'
 import type { LyricStyle, LyricBox, StylePreset, CustomFont } from '@/types'
 
@@ -61,18 +61,6 @@ export const STORAGE_KEY = 'lyricdrop.overlay.v1'
 /** What gets saved - custom fonts live in IndexedDB instead */
 type PersistedState = Pick<OverlayState, 'style' | 'lyricBoxes' | 'presets'>
 
-/**
- * Fill in any fields missing from a saved style (e.g. added in a later version)
- */
-function mergeStyle(saved: Partial<LyricStyle> | undefined): LyricStyle {
-  return {
-    text: { ...DEFAULT_LYRIC_STYLE.text, ...saved?.text },
-    background: { ...DEFAULT_LYRIC_STYLE.background, ...saved?.background },
-    outline: { ...DEFAULT_LYRIC_STYLE.outline, ...saved?.outline },
-    shadow: { ...DEFAULT_LYRIC_STYLE.shadow, ...saved?.shadow },
-  }
-}
-
 export function loadInitialState(): OverlayState {
   const defaults: OverlayState = {
     style: DEFAULT_LYRIC_STYLE,
@@ -90,9 +78,9 @@ export function loadInitialState(): OverlayState {
     const saved = JSON.parse(raw) as Partial<PersistedState>
     return {
       ...defaults,
-      style: mergeStyle(saved.style),
+      style: withStyleDefaults(saved.style),
       lyricBoxes: { ...defaults.lyricBoxes, ...saved.lyricBoxes },
-      presets: (saved.presets ?? []).map(p => ({ ...p, style: mergeStyle(p.style) })),
+      presets: (saved.presets ?? []).map(p => ({ ...p, style: withStyleDefaults(p.style) })),
     }
   } catch (error) {
     logger.warn('Could not load saved overlay settings:', error)

@@ -132,6 +132,14 @@ export const OUTPUT_FORMATS: Record<OutputFormat, OutputFormatSpec> = {
   },
 }
 
+/**
+ * Format whose lyric box a video of this size uses: portrait (and square) videos take
+ * the Reel box, landscape ones the YouTube box. Boxes are fractions, so they fit any size.
+ */
+export function lyricFormatForSize(width: number, height: number): OutputFormat {
+  return height >= width ? 'reel' : 'youtube'
+}
+
 // ===========================================
 // Lyric Settings
 // ===========================================
