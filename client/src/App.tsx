@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { Settings, FileText, Palette } from 'lucide-react'
 
-import { useMediaPlayer, useImageBackground, useTimeline, useCanvasExport, useWaveform, useMediaQuery, useViewportInsets, DESKTOP_QUERY } from '@/hooks'
+import { useMediaPlayer, useImageBackground, useTimeline, useCanvasExport, useWaveform, useMediaQuery, useViewportInsets, useFFmpeg, DESKTOP_QUERY } from '@/hooks'
 import type { ExportSource } from '@/hooks/useCanvasExport'
 import { SettingsProvider, OverlayProvider, useOverlay, useSettings } from '@/contexts'
 import { VideoPlayer } from '@/components/VideoPlayer'
@@ -11,14 +11,21 @@ import { LyricEditor, LyricStrip } from '@/components/LyricEditor'
 import { StylePanel } from '@/components/StylePanel'
 import { ExportButton, ExportProgress } from '@/components/ExportButton'
 import { Sidebar, LanguageNav, type AppView } from '@/components/layout'
-import { VideoConverter } from '@/components/VideoConverter'
+import { VideoConverter, ConversionOverlay } from '@/components/VideoConverter'
 import { Button } from '@/components/ui/button'
 import { DockedSheet, type SheetSnap } from '@/components/ui/docked-sheet'
 import { NewTabLink } from '@/components/ui/new-tab-link'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { SourceMode, OutputFormat, ImageFit, ExportStatus, StageSize } from '@/types'
 import type { TrimRange } from '@/types'
-import { isImageFile, validateImageFile, validateVideoFile, retimeFollowingSegments } from '@/utils'
+import {
+  isImageFile,
+  validateImageFile,
+  validateVideoFile,
+  retimeFollowingSegments,
+  getVideoDuration,
+  UndecodableVideoError,
+} from '@/utils'
 import type { RetimeOptions } from '@/utils'
 import './index.css'
 
@@ -85,6 +92,49 @@ function AppContent() {
     setSourceMode(mode)
   }, [sourceMode, resetMedia, clearImage])
 
+  // In-browser conversion for videos whose codec the browser can't decode
+  const { progress: conversionProgress, transcodeToMp4, cancel: cancelTranscode } = useFFmpeg()
+  const [convertingFile, setConvertingFile] = useState<string | null>(null)
+  const conversionCancelledRef = useRef(false)
+
+  /** The file itself if the browser can play it, an MP4 conversion of it, or null if the user backed out */
+  const convertIfUndecodable = useCallback(async (file: File): Promise<File | null> => {
+    try {
+      await getVideoDuration(file)
+      return file
+    } catch (error) {
+      if (!(error instanceof UndecodableVideoError)) throw error
+    }
+
+    const shouldConvert = window.confirm(
+      `Your browser can't play the video format in "${file.name}" ` +
+      '(common with iPhone HEVC or ProRes .mov files).\n\n' +
+      'Convert it to MP4 now? It runs on your device and can take a few minutes for long clips.'
+    )
+    if (!shouldConvert) return null
+
+    conversionCancelledRef.current = false
+    setConvertingFile(file.name)
+    try {
+      const converted = await transcodeToMp4(file, { preset: 'ultrafast' })
+      if (conversionCancelledRef.current) return null
+      if (!converted) {
+        throw new Error(
+          "Couldn't convert this video in the browser. " +
+          'Please convert it to MP4 (H.264) with HandBrake (free) or CloudConvert.'
+        )
+      }
+      return converted
+    } finally {
+      setConvertingFile(null)
+    }
+  }, [transcodeToMp4])
+
+  const cancelConversion = useCallback(() => {
+    conversionCancelledRef.current = true
+    cancelTranscode()
+  }, [cancelTranscode])
+
   // The empty stage takes an image or a video - the file decides the mode.
   // Validate before switching so a bad file doesn't clear what's loaded.
   const loadStageFile = useCallback(async (file: File) => {
@@ -96,9 +146,20 @@ function AppContent() {
         : `${validation.error}\n\nPlease convert your video using HandBrake (free) or an online converter like CloudConvert.`)
     }
 
-    changeSourceMode(isImage ? SourceMode.IMAGE : SourceMode.VIDEO)
-    await (isImage ? loadImage(file) : loadVideo(file))
-  }, [changeSourceMode, loadImage, loadVideo])
+    if (isImage) {
+      changeSourceMode(SourceMode.IMAGE)
+      await loadImage(file)
+      return
+    }
+
+    // Make sure the browser can decode it before switching, so a failure keeps what's loaded.
+    // Codecs it can't play (HEVC / ProRes .mov) can be converted to MP4 on the device.
+    const playable = await convertIfUndecodable(file)
+    if (!playable) return
+
+    changeSourceMode(SourceMode.VIDEO)
+    await loadVideo(playable)
+  }, [changeSourceMode, loadImage, loadVideo, convertIfUndecodable])
 
   const exportSource = useMemo<ExportSource>(() => (
     sourceMode === SourceMode.IMAGE
@@ -123,11 +184,12 @@ function AppContent() {
     addLyricSection,
     removeLyricSection,
     updateLyricSection,
+    moveLyricSection,
     selectLyricSection,
     retimeFromSegment,
     undoRetime,
     canUndoRetime,
-  } = useTimeline(mediaState.currentTime)
+  } = useTimeline(mediaState.currentTime, mediaState.duration)
 
   const sampleText = segments.find(seg => seg.id === selectedSegmentId)?.text || SAMPLE_LYRIC
 
@@ -448,6 +510,7 @@ function AppContent() {
                   onInsertSpacer={insertSpacer}
                   onSelectSection={selectLyricSection}
                   onUpdateSection={updateLyricSection}
+                  onMoveSection={moveLyricSection}
                   onAddSection={addLyricSection}
                   onSeek={seek}
                   onPause={pause}
@@ -538,6 +601,15 @@ function AppContent() {
           <VideoConverter />
         )}
       </main>
+
+      {convertingFile && (
+        <ConversionOverlay
+          fileName={convertingFile}
+          status={conversionProgress.status}
+          progress={conversionProgress.progress}
+          onCancel={cancelConversion}
+        />
+      )}
       
       {/* Footer */}
       <footer className="border-t border-border px-4 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] mt-auto bg-[rgba(0,0,0,0.8)]">

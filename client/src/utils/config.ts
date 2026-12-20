@@ -66,12 +66,12 @@ export function pickExportMimeType(preferred: ExportFileFormat): string {
 
 /** Allowed video file extensions */
 export const ALLOWED_VIDEO_EXTENSIONS = (
-  import.meta.env.VITE_ALLOWED_VIDEO_EXTENSIONS || '.mp4,.webm'
+  import.meta.env.VITE_ALLOWED_VIDEO_EXTENSIONS || '.mp4,.webm,.mov'
 ).split(',').map((ext: string) => ext.trim().toLowerCase())
 
 /** Allowed video MIME types */
 export const ALLOWED_VIDEO_TYPES = (
-  import.meta.env.VITE_ALLOWED_VIDEO_TYPES || 'video/mp4,video/webm'
+  import.meta.env.VITE_ALLOWED_VIDEO_TYPES || 'video/mp4,video/webm,video/quicktime'
 ).split(',').map((type: string) => type.trim())
 
 /** Maximum file size in bytes (default 1GB) */

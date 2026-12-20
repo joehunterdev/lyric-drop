@@ -8,7 +8,10 @@
       "Bash(npx vite *)",
       "Bash(npm install *)",
       "Bash(npx vitest *)",
-      "Bash(git status *)"
+      "Bash(git status *)",
+      "Bash(node repro.mjs 1400 900 stage convert)",
+      "Bash(node repro.mjs 390 844 corner webm cover)",
+      "Bash(node realfile.mjs \"D:/www/lyric-drop.joehunter.dev/.docs/.private/test-source/mp4-test-5sec.mp4\")"
     ]
   }
 }

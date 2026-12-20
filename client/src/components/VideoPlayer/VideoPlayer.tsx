@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react'
+import { useRef, useCallback, useState } from 'react'
 import { Upload, FileVideo } from 'lucide-react'
 
 import { PlaybackControls } from './PlaybackControls'
@@ -13,6 +13,9 @@ import {
   ALLOWED_IMAGE_TYPES,
 } from '@/utils'
 import type { MediaState, LyricSegment } from '@/types'
+
+/** Frame shape until the video's metadata arrives */
+const DEFAULT_ASPECT = 9 / 16
 
 interface VideoPlayerProps {
   mediaRef: React.RefObject<HTMLMediaElement | null>
@@ -55,33 +58,64 @@ export function VideoPlayer({
   const handleUploadClick = useCallback(() => {
     fileInputRef.current?.click()
   }, [])
+
+  // The video's own dimensions, keyed by url so a new file never shows the last one's shape
+  const [measured, setMeasured] = useState<{ url: string; width: number; height: number } | null>(null)
+  const videoSize = measured && measured.url === mediaState.url ? measured : null
+
+  const handleLoadedMetadata = useCallback((e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const { videoWidth, videoHeight } = e.currentTarget
+    if (mediaState.url && videoWidth && videoHeight) {
+      setMeasured({ url: mediaState.url, width: videoWidth, height: videoHeight })
+    }
+  }, [mediaState.url])
   
+  const aspect = videoSize ? videoSize.width / videoSize.height : DEFAULT_ASPECT
+
   return (
     <div className="flex flex-col gap-2 lg:gap-4">
       {/* Video Container - tap/click to play or pause once loaded */}
       <div
         className={cn(
-          'relative aspect-[9/16] lg:max-h-[60vh] rounded-lg overflow-hidden',
-          // Empty on mobile: no black box, just an outlined drop area
-          mediaState.url ? 'bg-black' : 'max-lg:border max-lg:border-dashed max-lg:border-border lg:bg-black',
-          stageSize === StageSize.COMPACT && 'max-h-[45vh]',
-          stageSize === StageSize.COVER && 'max-lg:aspect-auto max-lg:h-[45vh]',
+          'relative rounded-lg overflow-hidden',
+          mediaState.url
+            // Loaded: centre a frame sized to the video's own shape (what export renders)
+            ? 'flex justify-center'
+            // Empty on mobile: no black box, just an outlined drop area
+            : 'aspect-[9/16] lg:max-h-[60vh] max-lg:border max-lg:border-dashed max-lg:border-border lg:bg-black',
+          !mediaState.url && stageSize === StageSize.COMPACT && 'max-h-[45vh]',
+          !mediaState.url && stageSize === StageSize.COVER && 'max-lg:aspect-auto max-lg:h-[45vh]',
           mediaState.isLoaded && 'cursor-pointer'
         )}
         onClick={mediaState.isLoaded ? onTogglePlayPause : undefined}
       >
         {mediaState.url ? (
-          <>
+          <div
+            className={cn(
+              'relative shrink-0 bg-black w-[var(--stage-w-sm)] lg:w-[var(--stage-w-lg)]',
+              // Cover (mobile): the frame fills a fixed-height box and the video is cropped to it,
+              // so the play button and lyric stay inside what's visible
+              stageSize === StageSize.COVER && 'max-lg:h-[45vh] max-lg:aspect-auto!'
+            )}
+            style={{
+              '--stage-w-sm': stageSize === StageSize.COMPACT
+                ? `min(100%, calc(45vh * ${aspect}))`
+                : '100%',
+              '--stage-w-lg': `min(100%, calc(60vh * ${aspect}))`,
+              aspectRatio: String(aspect),
+            } as React.CSSProperties}
+          >
             <video
               ref={mediaRef as React.RefObject<HTMLVideoElement | null>}
               src={mediaState.url}
               className={cn(
-                'w-full h-full object-contain',
+                'block w-full h-full object-contain',
                 stageSize === StageSize.COVER && 'max-lg:object-cover'
               )}
+              onLoadedMetadata={handleLoadedMetadata}
               playsInline
             />
-            
+
             {/* Lyric Drop */}
             {activeSegment && (
               <div className="absolute inset-x-0 bottom-16 flex justify-center px-4">
@@ -94,7 +128,7 @@ export function VideoPlayer({
             {mediaState.isLoaded && (
               <StagePlayButton isPlaying={mediaState.isPlaying} onToggle={onTogglePlayPause} />
             )}
-          </>
+          </div>
         ) : (
           <div 
             className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center text-muted-foreground cursor-pointer hover:bg-card/50 transition-colors"
@@ -107,6 +141,10 @@ export function VideoPlayer({
             <p className="text-sm text-muted-foreground mt-1">
               <FileVideo className="w-3 h-3 inline mr-1" />
               {[...ALLOWED_VIDEO_EXTENSIONS, ...ALLOWED_IMAGE_EXTENSIONS].join(', ')} (max {formatMaxFileSize()})
+            </p>
+            <p className="text-xs text-muted-foreground/70 mt-4 max-w-sm">
+              Best results: MP4 with H.264 video. iPhone and many app videos use HEVC (H.265),
+              which most browsers can't play - export as MP4 (H.264) first, or we'll offer to convert it.
             </p>
           </div>
         )}
