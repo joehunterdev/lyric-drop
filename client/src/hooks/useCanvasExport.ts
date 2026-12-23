@@ -8,6 +8,7 @@ import {
   EXPORT_BITRATE,
   EXPORT_FRAMERATE,
   OUTPUT_FORMATS,
+  lyricFormatForSize,
   ensureFontLoaded,
   pickExportMimeType,
 } from '@/utils'
@@ -20,7 +21,12 @@ import type { LyricSegment, ExportProgress, ImageBackground, FrameBackground, Ly
  * What the export draws behind the lyrics
  */
 export type ExportSource =
-  | { kind: 'video' }
+  | {
+      kind: 'video'
+      style: LyricStyle
+      /** The video's shape picks which box is used (see lyricFormatForSize) */
+      lyricBoxes: Record<OutputFormat, LyricBox>
+    }
   | {
       kind: 'image'
       image: ImageBackground | null
@@ -152,10 +158,12 @@ export function useCanvasExport({
       let width: number
       let height: number
       let background: FrameBackground
+      let overlay: { style: LyricStyle; box: LyricBox }
 
       if (source.kind === 'image') {
         ;({ width, height } = OUTPUT_FORMATS[source.format])
         background = { kind: 'image', source: source.image!.bitmap, fit: source.fit }
+        overlay = source.overlay
       } else {
         if (!(media instanceof HTMLVideoElement)) {
           throw new Error('No video loaded')
@@ -163,6 +171,7 @@ export function useCanvasExport({
         width = media.videoWidth
         height = media.videoHeight
         background = { kind: 'video', source: media }
+        overlay = { style: source.style, box: source.lyricBoxes[lyricFormatForSize(width, height)] }
       }
       const duration = media.duration
 
@@ -190,12 +199,10 @@ export function useCanvasExport({
         }
       }
 
-      if (source.kind === 'image') {
-        // Canvas silently falls back if the font isn't loaded - never export in the wrong font
-        const { fontFamily, fontWeight } = source.overlay.style.text
-        if (!(await ensureFontLoaded(fontFamily, fontWeight))) {
-          throw new Error(`The font "${fontFamily}" couldn't be loaded. Check your connection or pick another font.`)
-        }
+      // Canvas silently falls back if the font isn't loaded - never export in the wrong font
+      const { fontFamily, fontWeight } = overlay.style.text
+      if (!(await ensureFontLoaded(fontFamily, fontWeight))) {
+        throw new Error(`The font "${fontFamily}" couldn't be loaded. Check your connection or pick another font.`)
       }
 
       logger.info('Starting canvas export', { source: source.kind, width, height, duration })
@@ -329,8 +336,6 @@ export function useCanvasExport({
         })
       }
       if (!isExportingRef.current) return
-
-      const overlay = source.kind === 'image' ? source.overlay : undefined
 
       // Paint the first frame so the recording doesn't open on a blank canvas
       renderFrame(ctx, width, height, {

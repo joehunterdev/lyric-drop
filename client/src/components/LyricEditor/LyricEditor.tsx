@@ -1,11 +1,11 @@
-import { useState, useCallback, useMemo } from 'react'
-import { FileText, Trash2, Plus, Pause, Layers, ChevronDown, ChevronRight } from 'lucide-react'
+import { useState, useCallback, useMemo, useRef } from 'react'
+import { FileText, Trash2, Plus, Pause, Layers, ChevronDown, ChevronRight, FolderOpen, Download } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { cn, formatTime } from '@/utils'
+import { cn, formatTime, PROJECT_FILE_EXTENSION } from '@/utils'
 import type { LyricSegment, LyricSection } from '@/types'
 import { SegmentType } from '@/types/enums'
 
@@ -33,6 +33,10 @@ interface LyricEditorProps {
   onAddLyricSection: (startTime?: number, endTime?: number) => void
   onRemoveLyricSection: (id: string) => void
   onSelectSection: (id: string | null) => void
+  /** Download the lyrics, timing and style as a project file */
+  onSaveProject: () => void
+  /** Open a project file picked by the user */
+  onOpenProject: (file: File) => void
 }
 
 export function LyricEditor({
@@ -51,7 +55,24 @@ export function LyricEditor({
   onAddLyricSection,
   onRemoveLyricSection,
   onSelectSection,
+  onSaveProject,
+  onOpenProject,
 }: LyricEditorProps) {
+  const projectInputRef = useRef<HTMLInputElement>(null)
+  const projectInput = (
+    <input
+      ref={projectInputRef}
+      type="file"
+      accept={`${PROJECT_FILE_EXTENSION},.json,application/json`}
+      className="hidden"
+      onChange={e => {
+        const file = e.target.files?.[0]
+        // Reset so the same file can be opened again
+        e.target.value = ''
+        if (file) onOpenProject(file)
+      }}
+    />
+  )
   const [lyricsInput, setLyricsInput] = useState('')
   const [isAddingSection, setIsAddingSection] = useState(false)
   const [importingSectionId, setImportingSectionId] = useState<string | null>(null)
@@ -223,6 +244,17 @@ export function LyricEditor({
               Upload a video first to add lyrics.
             </p>
           )}
+
+          <Button
+            variant="outline"
+            onClick={() => projectInputRef.current?.click()}
+            className="w-full"
+            title="Open lyrics, timing and style saved from Lyric Drop"
+          >
+            <FolderOpen className="w-4 h-4 mr-2" />
+            Open saved project
+          </Button>
+          {projectInput}
         </CardContent>
       </Card>
     )
@@ -235,16 +267,39 @@ export function LyricEditor({
           <CardTitle className={embedded ? 'text-sm font-normal text-muted-foreground' : 'text-lg'}>
             {embedded ? '' : 'Lyrics '}({segments.filter(s => s.type === SegmentType.LYRIC).length}{embedded ? ' lines' : ''})
           </CardTitle>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleAddSection}
-            title="Add a new lyric section"
-            className="text-primary hover:text-primary hover:bg-primary/10"
-          >
-            <Plus className="w-4 h-4 mr-1" />
-            Section
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={() => projectInputRef.current?.click()}
+              aria-label="Open project"
+              title="Open a saved project"
+            >
+              <FolderOpen className="w-4 h-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={onSaveProject}
+              aria-label="Save project"
+              title="Save lyrics, timing and style to a file"
+            >
+              <Download className="w-4 h-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleAddSection}
+              title="Add a new lyric section"
+              className="text-primary hover:text-primary hover:bg-primary/10"
+            >
+              <Plus className="w-4 h-4 mr-1" />
+              Section
+            </Button>
+          </div>
+          {projectInput}
         </div>
       </CardHeader>
       

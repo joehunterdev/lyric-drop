@@ -1,7 +1,7 @@
 {
   "name": "lyric-drop.joehunter.dev",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.4.3",
   "description": "Lyric Drop - monorepo root scripts for client and converter-server",
   "workspaces": [
     "client",

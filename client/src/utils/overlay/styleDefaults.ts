@@ -88,3 +88,15 @@ export const BUILT_IN_PRESETS: StylePreset[] = [
     },
   },
 ]
+
+/**
+ * Fill in any fields missing from a saved style (e.g. added in a later version)
+ */
+export function withStyleDefaults(saved: Partial<LyricStyle> | undefined): LyricStyle {
+  return {
+    text: { ...DEFAULT_LYRIC_STYLE.text, ...saved?.text },
+    background: { ...DEFAULT_LYRIC_STYLE.background, ...saved?.background },
+    outline: { ...DEFAULT_LYRIC_STYLE.outline, ...saved?.outline },
+    shadow: { ...DEFAULT_LYRIC_STYLE.shadow, ...saved?.shadow },
+  }
+}

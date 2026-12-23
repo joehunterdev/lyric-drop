@@ -14,6 +14,9 @@
 # Local-only dev tools (not for repo)
 converter-server/
 
+# Personal-use fonts - not licensed for redistribution, dev server only
+client/local-fonts/
+
 # Large video/media files
 *.mov
 *.avi

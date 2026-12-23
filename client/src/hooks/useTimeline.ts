@@ -9,13 +9,16 @@ import {
   updateSegmentTiming,
   updateSegmentText,
   createSpacerSegment,
-  parseLyricsToLines,
+  parseLyricsWithGaps,
+  layoutLyricItems,
   retimeFollowingSegments,
   logger,
 } from '@/utils'
 import type { RetimeOptions, RetimeResult } from '@/utils'
+import { useHistoryState } from './useHistoryState'
 
-interface TimelineSnapshot {
+/** Everything undo/redo covers: the lyric lines and the sections holding them */
+export interface TimelineDoc {
   segments: LyricSegment[]
   lyricSections: LyricSection[]
 }
@@ -27,7 +30,7 @@ interface UseTimelineReturn {
   selectedSectionId: string | null
   timelineState: TimelineState
   activeSegment: LyricSegment | null
-  
+
   // Segment operations
   addSegment: (segment: LyricSegment) => void
   removeSegment: (id: string) => void
@@ -35,25 +38,31 @@ interface UseTimelineReturn {
   selectSegment: (id: string | null) => void
   clearSegments: () => void
   insertSpacer: (atTime: number, duration?: number) => void
-  
+
   // Lyric section operations
   addLyricSection: (startTime?: number, endTime?: number) => void
   removeLyricSection: (id: string) => void
   updateLyricSection: (id: string, updates: Partial<LyricSection>) => void
   moveLyricSection: (id: string, startTime: number) => void
   selectLyricSection: (id: string | null) => void
-  
+
   // Bulk operations
   importLyrics: (text: string, videoDuration: number, startTime?: number, endTime?: number) => void
   appendLyrics: (text: string, sectionStart: number, sectionEnd: number, existingSegmentIds: string[]) => void
   retimeFromSegment: (id: string, options: RetimeOptions) => RetimeResult | null
-  undoRetime: () => void
-  canUndoRetime: boolean
+  /** Replace every line and section, e.g. from an opened project file (undoable) */
+  replaceAll: (doc: TimelineDoc) => void
+
+  // History (lyrics and sections - not selection, zoom or style)
+  undo: () => void
+  redo: () => void
+  canUndo: boolean
+  canRedo: boolean
 
   // Timeline controls
   setZoom: (zoom: number) => void
   setScrollPosition: (position: number) => void
-  
+
   // Queries
   getSegmentAtTime: (time: number) => LyricSegment | null
 }
@@ -64,162 +73,196 @@ const initialTimelineState: TimelineState = {
   pixelsPerSecond: 50,
 }
 
+const emptyDoc: TimelineDoc = { segments: [], lyricSections: [] }
+
+export const MIN_ZOOM = 0.5
+export const MAX_ZOOM = 4
+
+function sameSegments(a: LyricSegment[], b: LyricSegment[]) {
+  return a.length === b.length && a.every((seg, i) => {
+    const other = b[i]
+    return seg === other || (
+      seg.id === other.id &&
+      seg.startTime === other.startTime &&
+      seg.endTime === other.endTime &&
+      seg.text === other.text &&
+      seg.type === other.type
+    )
+  })
+}
+
+function sameSections(a: LyricSection[], b: LyricSection[]) {
+  return a.length === b.length && a.every((section, i) => {
+    const other = b[i]
+    return section === other || (
+      section.id === other.id &&
+      section.startTime === other.startTime &&
+      section.endTime === other.endTime
+    )
+  })
+}
+
+const isInside = (seg: LyricSegment, section: LyricSection) =>
+  seg.startTime >= section.startTime && seg.endTime <= section.endTime
+
 /**
  * @param mediaDuration Length of the loaded media - stretching a line never pushes lyrics past it
  */
 export function useTimeline(currentTime: number = 0, mediaDuration: number = 0): UseTimelineReturn {
-  const [segments, setSegments] = useState<LyricSegment[]>([])
-  const [lyricSections, setLyricSections] = useState<LyricSection[]>([])
-  const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null)
-  const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null)
-  const [timelineState, setTimelineState] = useState<TimelineState>(initialTimelineState)
-  const [retimeUndo, setRetimeUndo] = useState<{ before: TimelineSnapshot; after: TimelineSnapshot } | null>(null)
+  const {
+    state: doc,
+    set: setDoc,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+  } = useHistoryState<TimelineDoc>(emptyDoc)
+  const { segments, lyricSections } = doc
 
-  // Undo is only offered while nothing has changed since the retime,
-  // so it can never throw away later edits
-  const canUndoRetime = retimeUndo !== null &&
-    retimeUndo.after.segments === segments &&
-    retimeUndo.after.lyricSections === lyricSections
+  const [selectedSegmentIdState, setSelectedSegmentId] = useState<string | null>(null)
+  const [selectedSectionIdState, setSelectedSectionId] = useState<string | null>(null)
+  const [timelineState, setTimelineState] = useState<TimelineState>(initialTimelineState)
+
+  // Undo/redo can remove the selected line or section - a selection that no longer
+  // exists reads as none
+  const selectedSegmentId = segments.some(seg => seg.id === selectedSegmentIdState)
+    ? selectedSegmentIdState
+    : null
+  const selectedSectionId = lyricSections.some(section => section.id === selectedSectionIdState)
+    ? selectedSectionIdState
+    : null
+
+  /** Apply a change as one undo step; a change that alters nothing adds no step */
+  const change = useCallback((recipe: (prev: TimelineDoc) => TimelineDoc, group?: string) => {
+    setDoc(prev => {
+      const next = recipe(prev)
+      return sameSegments(prev.segments, next.segments) && sameSections(prev.lyricSections, next.lyricSections)
+        ? prev
+        : next
+    }, { group })
+  }, [setDoc])
 
   // Compute active segment based on current time
   const activeSegment = useMemo(() => {
     return findActiveSegment(segments, currentTime)
   }, [segments, currentTime])
-  
+
   const addSegment = useCallback((segment: LyricSegment) => {
-    setSegments(prev => sortSegmentsByTime([...prev, segment]))
+    change(prev => ({ ...prev, segments: sortSegmentsByTime([...prev.segments, segment]) }))
     logger.debug('Segment added:', segment.id)
-  }, [])
-  
+  }, [change])
+
   const removeSegment = useCallback((id: string) => {
-    // Get segment info before modifying state
-    const segmentToRemove = segments.find(seg => seg.id === id)
-    if (!segmentToRemove) return
-    
-    // Find which section this segment belongs to (if any)
-    const containingSection = lyricSections.find(section =>
-      segmentToRemove.startTime >= section.startTime && segmentToRemove.endTime <= section.endTime
-    )
-    
-    // If it's a spacer, remove it and close the gap (only within the same section)
-    if (segmentToRemove.type === SegmentType.SPACER) {
+    change(prev => {
+      const segmentToRemove = prev.segments.find(seg => seg.id === id)
+      if (!segmentToRemove) return prev
+
+      // A lyric becomes a spacer, so it doesn't leave empty space
+      if (segmentToRemove.type !== SegmentType.SPACER) {
+        return {
+          ...prev,
+          segments: prev.segments.map(seg =>
+            seg.id === id ? { ...seg, type: SegmentType.SPACER, text: '' } : seg
+          ),
+        }
+      }
+
+      // A spacer is removed and the gap closes - only within its own section
+      const containingSection = prev.lyricSections.find(section => isInside(segmentToRemove, section))
       const spacerDuration = segmentToRemove.endTime - segmentToRemove.startTime
       const spacerEnd = segmentToRemove.endTime
-      
-      // Remove the spacer and shift following segments backward (only within the same section)
-      setSegments(prev => prev
-        .filter(seg => seg.id !== id)
-        .map(seg => {
-          // Only shift segments that are after the spacer AND within the same section
-          if (seg.startTime >= spacerEnd) {
-            // Check if this segment is in the same section
-            const segInSameSection = containingSection
-              ? seg.startTime >= containingSection.startTime && seg.endTime <= containingSection.endTime
-              : !lyricSections.some(s => seg.startTime >= s.startTime && seg.endTime <= s.endTime)
-            
-            if (segInSameSection) {
-              return updateSegmentTiming(seg, seg.startTime - spacerDuration, seg.endTime - spacerDuration)
-            }
-          }
-          return seg
-        })
-      )
-    } else {
-      // If it's a lyric segment, replace it with a spacer (don't leave empty space)
-      setSegments(prev => prev.map(seg => {
-        if (seg.id === id) {
-          return {
-            ...seg,
-            type: SegmentType.SPACER,
-            text: '',
-          }
-        }
-        return seg
-      }))
-    }
-    
-    if (selectedSegmentId === id) {
-      setSelectedSegmentId(null)
-    }
-    logger.debug('Segment removed/converted:', id)
-  }, [segments, lyricSections, selectedSegmentId])
-  
-  const updateSegment = useCallback((id: string, updates: Partial<LyricSegment>) => {
-    // Find the index of the segment being updated
-    const segmentIndex = segments.findIndex(seg => seg.id === id)
-    if (segmentIndex === -1) return
 
-    const currentSegment = segments[segmentIndex]
-
-    // Find which section this segment belongs to
-    const containingSection = lyricSections.find(section =>
-      currentSegment.startTime >= section.startTime && currentSegment.endTime <= section.endTime
-    )
-
-    // Calculate the new timing
-    const newStartTime = updates.startTime ?? currentSegment.startTime
-    let newEndTime = updates.endTime ?? currentSegment.endTime
-
-    // Calculate how much the end time would shift
-    let endTimeShift = newEndTime - currentSegment.endTime
-
-    // Extending past the section's spare room grows the section and pushes everything after
-    // it (later sections and their lines) along by the overflow. Nothing may be pushed past
-    // the end of the media.
-    let overflow = 0
-    if (containingSection && endTimeShift > 0) {
-      // Find all segments in this section after the current one
-      const segmentsAfter = segments.filter((seg, idx) =>
-        idx > segmentIndex &&
-        seg.startTime >= containingSection.startTime &&
-        seg.endTime <= containingSection.endTime
-      )
-
-      // Find the last segment in the section
-      const lastSegmentInSection = segmentsAfter.length > 0
-        ? segmentsAfter[segmentsAfter.length - 1]
-        : currentSegment
-
-      const room = Math.max(0, containingSection.endTime - lastSegmentInSection.endTime)
-      if (endTimeShift > room) {
-        // How far the furthest section or line can still move before hitting the media end
-        const latestEnd = Math.max(
-          containingSection.endTime,
-          ...segments.map(seg => seg.endTime),
-          ...lyricSections.map(section => section.endTime)
-        )
-        const pushBudget = mediaDuration > 0 ? Math.max(0, mediaDuration - latestEnd) : Infinity
-        overflow = Math.min(endTimeShift - room, pushBudget)
-        endTimeShift = room + overflow
-        newEndTime = currentSegment.endTime + endTimeShift
+      return {
+        ...prev,
+        segments: prev.segments
+          .filter(seg => seg.id !== id)
+          .map(seg => {
+            if (seg.startTime < spacerEnd) return seg
+            const inSameSection = containingSection
+              ? isInside(seg, containingSection)
+              : !prev.lyricSections.some(section => isInside(seg, section))
+            return inSameSection
+              ? updateSegmentTiming(seg, seg.startTime - spacerDuration, seg.endTime - spacerDuration)
+              : seg
+          }),
       }
-    }
+    })
 
-    // If no actual shift, just update text if needed
-    if (endTimeShift === 0 && updates.startTime === undefined && updates.text !== undefined) {
-      setSegments(prev => prev.map(seg =>
-        seg.id === id ? updateSegmentText(seg, updates.text!) : seg
-      ))
-      return
-    }
+    setSelectedSegmentId(current => (current === id ? null : current))
+    logger.debug('Segment removed/converted:', id)
+  }, [change])
 
-    if (overflow > 0 && containingSection) {
-      const sectionEnd = containingSection.endTime
-      setLyricSections(prev => prev.map(section => {
-        if (section.id === containingSection.id) return { ...section, endTime: section.endTime + overflow }
-        if (section.startTime >= sectionEnd) {
-          return { ...section, startTime: section.startTime + overflow, endTime: section.endTime + overflow }
+  const updateSegment = useCallback((id: string, updates: Partial<LyricSegment>) => {
+    const isTiming = updates.startTime !== undefined || updates.endTime !== undefined
+
+    change(prev => {
+      const { segments, lyricSections } = prev
+      const segmentIndex = segments.findIndex(seg => seg.id === id)
+      if (segmentIndex === -1) return prev
+
+      const currentSegment = segments[segmentIndex]
+
+      // Find which section this segment belongs to
+      const containingSection = lyricSections.find(section => isInside(currentSegment, section))
+
+      // Calculate the new timing
+      const newStartTime = updates.startTime ?? currentSegment.startTime
+      let newEndTime = updates.endTime ?? currentSegment.endTime
+
+      // Calculate how much the end time would shift
+      let endTimeShift = newEndTime - currentSegment.endTime
+
+      // Extending past the section's spare room grows the section and pushes everything after
+      // it (later sections and their lines) along by the overflow. Nothing may be pushed past
+      // the end of the media.
+      let overflow = 0
+      if (containingSection && endTimeShift > 0) {
+        // Find all segments in this section after the current one
+        const segmentsAfter = segments.filter((seg, idx) =>
+          idx > segmentIndex && isInside(seg, containingSection)
+        )
+
+        // Find the last segment in the section
+        const lastSegmentInSection = segmentsAfter.length > 0
+          ? segmentsAfter[segmentsAfter.length - 1]
+          : currentSegment
+
+        const room = Math.max(0, containingSection.endTime - lastSegmentInSection.endTime)
+        if (endTimeShift > room) {
+          // How far the furthest section or line can still move before hitting the media end
+          const latestEnd = Math.max(
+            containingSection.endTime,
+            ...segments.map(seg => seg.endTime),
+            ...lyricSections.map(section => section.endTime)
+          )
+          const pushBudget = mediaDuration > 0 ? Math.max(0, mediaDuration - latestEnd) : Infinity
+          overflow = Math.min(endTimeShift - room, pushBudget)
+          endTimeShift = room + overflow
+          newEndTime = currentSegment.endTime + endTimeShift
         }
-        return section
-      }))
-    }
+      }
 
-    setSegments(prev => {
+      // If no actual shift, just update text if needed
+      if (endTimeShift === 0 && updates.startTime === undefined && updates.text !== undefined) {
+        return {
+          ...prev,
+          segments: segments.map(seg => seg.id === id ? updateSegmentText(seg, updates.text!) : seg),
+        }
+      }
+
       const sectionEnd = containingSection?.endTime ?? Infinity
-      const segmentIndex = prev.findIndex(seg => seg.id === id)
 
-      // Update all segments
-      const updated = prev.map((seg, index) => {
+      const nextSections = overflow > 0 && containingSection
+        ? lyricSections.map(section => {
+            if (section.id === containingSection.id) return { ...section, endTime: section.endTime + overflow }
+            if (section.startTime >= sectionEnd) {
+              return { ...section, startTime: section.startTime + overflow, endTime: section.endTime + overflow }
+            }
+            return section
+          })
+        : lyricSections
+
+      const nextSegments = segments.map((seg, index) => {
         // Lines after the grown section move with it
         if (overflow > 0 && seg.startTime >= sectionEnd) {
           return updateSegmentTiming(seg, seg.startTime + overflow, seg.endTime + overflow)
@@ -227,354 +270,275 @@ export function useTimeline(currentTime: number = 0, mediaDuration: number = 0):
 
         if (seg.id === id) {
           let newSegment = { ...seg }
-          
-          if (updates.startTime !== undefined || updates.endTime !== undefined) {
-            newSegment = updateSegmentTiming(newSegment, newStartTime, newEndTime)
-          }
-          
-          if (updates.text !== undefined) {
-            newSegment = updateSegmentText(newSegment, updates.text)
-          }
-          
+          if (isTiming) newSegment = updateSegmentTiming(newSegment, newStartTime, newEndTime)
+          if (updates.text !== undefined) newSegment = updateSegmentText(newSegment, updates.text)
           return newSegment
         }
-        
+
         // Only shift segments that are after AND in the same section
-        if (index > segmentIndex && endTimeShift !== 0 && containingSection) {
-          const isInSameSection = seg.startTime >= containingSection.startTime && seg.endTime <= containingSection.endTime
-          
-          if (isInSameSection) {
-            const shiftedStart = seg.startTime + endTimeShift
-            const shiftedEnd = seg.endTime + endTimeShift
-            
-            if (shiftedStart >= 0) {
-              return updateSegmentTiming(seg, shiftedStart, shiftedEnd)
-            }
-          }
+        if (index > segmentIndex && endTimeShift !== 0 && containingSection && isInside(seg, containingSection)) {
+          const shiftedStart = seg.startTime + endTimeShift
+          const shiftedEnd = seg.endTime + endTimeShift
+          if (shiftedStart >= 0) return updateSegmentTiming(seg, shiftedStart, shiftedEnd)
         }
-        
+
         return seg
       })
-      
-      return sortSegmentsByTime(updated)
-    })
-  }, [segments, lyricSections, mediaDuration])
-  
+
+      return { segments: sortSegmentsByTime(nextSegments), lyricSections: nextSections }
+    }, `${isTiming ? 'segment-timing' : 'segment-text'}:${id}`)
+  }, [change, mediaDuration])
+
   const selectSegment = useCallback((id: string | null) => {
     setSelectedSegmentId(id)
   }, [])
-  
+
   const clearSegments = useCallback(() => {
-    setSegments([])
+    change(prev => ({ ...prev, segments: [] }))
     setSelectedSegmentId(null)
     logger.debug('All segments cleared')
-  }, [])
-  
+  }, [change])
+
   const importLyrics = useCallback((text: string, videoDuration: number, startTime: number = 0, endTime?: number) => {
-    const lines = parseLyricsToLines(text)
-    if (lines.length === 0) {
+    // Extra empty lines between lines become gaps
+    const items = parseLyricsWithGaps(text)
+    if (items.length === 0) {
       logger.warn('No lyrics to import')
       return
     }
-    
+
     const effectiveEndTime = endTime ?? videoDuration
-    const sectionDuration = effectiveEndTime - startTime
-    const segmentDuration = sectionDuration / lines.length
-    
-    // Create segments for this section
-    const newSegments: LyricSegment[] = lines.map((line, index) => ({
-      id: uuidv4(),
-      text: line,
-      startTime: startTime + (index * segmentDuration),
-      endTime: startTime + ((index + 1) * segmentDuration),
-      type: SegmentType.LYRIC,
-    }))
-    
+    const newSegments = layoutLyricItems(
+      items.map(item => ({ ...item, id: uuidv4() })),
+      startTime,
+      effectiveEndTime
+    )
+
     // Merge with existing segments - keep segments outside this section's time range
-    setSegments(prev => {
-      const segmentsOutsideSection = prev.filter(seg => 
-        seg.endTime <= startTime || seg.startTime >= effectiveEndTime
-      )
-      return sortSegmentsByTime([...segmentsOutsideSection, ...newSegments])
-    })
-    
+    change(prev => ({
+      ...prev,
+      segments: sortSegmentsByTime([
+        ...prev.segments.filter(seg => seg.endTime <= startTime || seg.startTime >= effectiveEndTime),
+        ...newSegments,
+      ]),
+    }))
+
     setSelectedSegmentId(null)
     logger.info(`Imported ${newSegments.length} lyric segments from ${startTime}s to ${effectiveEndTime}s`)
-  }, [])
-  
+  }, [change])
+
   // Append lyrics to existing segments (redistributes all segments in section)
   const appendLyrics = useCallback((text: string, sectionStart: number, sectionEnd: number, existingSegmentIds: string[]) => {
-    const newLines = parseLyricsToLines(text)
-    if (newLines.length === 0) {
+    // Extra empty lines between the new lines become gaps. Ids made up front keep the updater pure.
+    const newItems = parseLyricsWithGaps(text).map(item => ({ ...item, id: uuidv4() }))
+    if (newItems.length === 0) {
       logger.warn('No lyrics to append')
       return
     }
-    
-    setSegments(prev => {
-      // Get existing segments in this section (preserve their text)
-      const existingSegments = prev.filter(seg => existingSegmentIds.includes(seg.id))
-      const otherSegments = prev.filter(seg => !existingSegmentIds.includes(seg.id))
-      
-      // Combine existing texts with new lines
-      const allTexts = [
-        ...existingSegments.map(seg => seg.text),
-        ...newLines
-      ]
-      
-      // Calculate new timing for all segments
-      const sectionDuration = sectionEnd - sectionStart
-      const segmentDuration = sectionDuration / allTexts.length
-      
-      // Create redistributed segments
-      const redistributedSegments: LyricSegment[] = allTexts.map((text, index) => {
-        const existingSeg = existingSegments[index]
-        return {
-          id: existingSeg?.id ?? uuidv4(),
-          text,
-          startTime: sectionStart + (index * segmentDuration),
-          endTime: sectionStart + ((index + 1) * segmentDuration),
-          type: existingSeg?.type ?? SegmentType.LYRIC,
-        }
-      })
-      
-      logger.info(`Redistributed ${redistributedSegments.length} segments (${existingSegments.length} existing + ${newLines.length} new) in section`)
-      
-      return sortSegmentsByTime([...otherSegments, ...redistributedSegments])
+
+    change(prev => {
+      // Lines already in the section keep their text, type and id - one slot each
+      const existingItems = prev.segments
+        .filter(seg => existingSegmentIds.includes(seg.id))
+        .map(seg => ({ id: seg.id, text: seg.text, type: seg.type, slots: 1 }))
+      const otherSegments = prev.segments.filter(seg => !existingSegmentIds.includes(seg.id))
+
+      // Everything is spread back over the whole section
+      const redistributed = layoutLyricItems([...existingItems, ...newItems], sectionStart, sectionEnd)
+      return { ...prev, segments: sortSegmentsByTime([...otherSegments, ...redistributed]) }
     })
-  }, [])
-  
+
+    logger.info(`Appended ${newItems.length} lines/gaps and redistributed the section`)
+  }, [change])
+
   // Retime all lines after a reference line from its length and cadence
   const retimeFromSegment = useCallback((id: string, options: RetimeOptions) => {
     const result = retimeFollowingSegments(segments, lyricSections, id, options)
     if (!result) return null
 
-    const nextSections = lyricSections.map(section =>
-      section.id === result.section.id ? result.section : section
-    )
-
-    setRetimeUndo({
-      before: { segments, lyricSections },
-      after: { segments: result.segments, lyricSections: nextSections },
-    })
-    setSegments(result.segments)
-    setLyricSections(nextSections)
+    change(() => ({
+      segments: result.segments,
+      lyricSections: lyricSections.map(section =>
+        section.id === result.section.id ? result.section : section
+      ),
+    }))
 
     logger.info(`Retimed ${result.retimedCount} segments from reference`, id, options)
     return result
-  }, [segments, lyricSections])
+  }, [segments, lyricSections, change])
 
-  const undoRetime = useCallback(() => {
-    if (!canUndoRetime || !retimeUndo) return
-    setSegments(retimeUndo.before.segments)
-    setLyricSections(retimeUndo.before.lyricSections)
-    setRetimeUndo(null)
-    logger.info('Retime undone')
-  }, [canUndoRetime, retimeUndo])
+  const replaceAll = useCallback((next: TimelineDoc) => {
+    change(() => next)
+    setSelectedSegmentId(null)
+    setSelectedSectionId(null)
+    logger.info(`Loaded ${next.segments.length} segments in ${next.lyricSections.length} sections`)
+  }, [change])
 
   const setZoom = useCallback((zoom: number) => {
     setTimelineState(prev => ({
       ...prev,
-      zoom: Math.max(0.5, Math.min(4, zoom)),
+      zoom: Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom)),
     }))
   }, [])
-  
+
   const setScrollPosition = useCallback((position: number) => {
     setTimelineState(prev => ({
       ...prev,
       scrollPosition: Math.max(0, position),
     }))
   }, [])
-  
+
   const getSegmentAtTime = useCallback((time: number) => {
     return findActiveSegment(segments, time)
   }, [segments])
-  
+
   // Insert a spacer at a given time, shifting all following segments
   // If cursor is over a segment, snap to left or right edge based on position
   const insertSpacer = useCallback((atTime: number, duration: number = 2) => {
-    let insertionPoint = atTime
-    
-    // First, determine the insertion point based on segments
-    const segmentAtCursor = segments.find(seg => atTime >= seg.startTime && atTime < seg.endTime)
-    
-    if (segmentAtCursor) {
-      // Determine if cursor is on left or right half of the segment
-      const segmentMidpoint = (segmentAtCursor.startTime + segmentAtCursor.endTime) / 2
-      
-      if (atTime < segmentMidpoint) {
-        // Insert BEFORE this segment (at its start)
-        insertionPoint = segmentAtCursor.startTime
-      } else {
-        // Insert AFTER this segment (at its end)
-        insertionPoint = segmentAtCursor.endTime
+    change(prev => {
+      let insertionPoint = atTime
+
+      const segmentAtCursor = prev.segments.find(seg => atTime >= seg.startTime && atTime < seg.endTime)
+      if (segmentAtCursor) {
+        // Left half inserts before the segment, right half after it
+        const segmentMidpoint = (segmentAtCursor.startTime + segmentAtCursor.endTime) / 2
+        insertionPoint = atTime < segmentMidpoint ? segmentAtCursor.startTime : segmentAtCursor.endTime
       }
-    }
-    
-    // Update segments
-    setSegments(prev => {
-      // Shift all segments that start at or after the insertion point
-      const updated = prev.map(seg => {
-        if (seg.startTime >= insertionPoint) {
-          // Shift this segment forward by spacer duration
-          return updateSegmentTiming(seg, seg.startTime + duration, seg.endTime + duration)
-        }
-        return seg
-      })
-      
-      // Add the spacer at the insertion point
+
+      // Shift all segments that start at or after the insertion point, then add the spacer
+      const shifted = prev.segments.map(seg =>
+        seg.startTime >= insertionPoint
+          ? updateSegmentTiming(seg, seg.startTime + duration, seg.endTime + duration)
+          : seg
+      )
       const spacer = createSpacerSegment(insertionPoint, insertionPoint + duration)
-      
-      return sortSegmentsByTime([...updated, spacer])
-    })
-    
-    // Update lyric sections - extend sections that contain the insertion point,
-    // shift sections that start after the insertion point
-    setLyricSections(prev => {
-      return prev.map(section => {
-        // Use <= for endTime to include insertion at the section's end boundary
+
+      // Sections holding the insertion point (or ending at it) grow; later ones shift
+      const nextSections = prev.lyricSections.map(section => {
         if (insertionPoint >= section.startTime && insertionPoint <= section.endTime) {
-          // Insertion point is inside this section (or at its end) - extend the section
           return { ...section, endTime: section.endTime + duration }
-        } else if (section.startTime > insertionPoint) {
-          // Section starts after insertion point - shift it forward
-          return { 
-            ...section, 
-            startTime: section.startTime + duration, 
-            endTime: section.endTime + duration 
-          }
+        }
+        if (section.startTime > insertionPoint) {
+          return { ...section, startTime: section.startTime + duration, endTime: section.endTime + duration }
         }
         return section
       })
+
+      return { segments: sortSegmentsByTime([...shifted, spacer]), lyricSections: nextSections }
     })
-    
+
     logger.debug('Spacer inserted at:', atTime, 'duration:', duration)
-  }, [segments])
-  
+  }, [change])
+
   // Lyric Section operations
   const addLyricSection = useCallback((startTime: number = 0, endTime: number = 30) => {
-    // Check if new section would overlap with existing sections
-    // Note: adjacent sections (startTime === section.endTime) are allowed
-    const wouldOverlap = lyricSections.some(section => 
+    // Adjacent sections (startTime === section.endTime) are allowed
+    const wouldOverlap = lyricSections.some(section =>
       (startTime >= section.startTime && startTime < section.endTime) ||
       (endTime > section.startTime && endTime <= section.endTime) ||
       (startTime < section.startTime && endTime > section.endTime)
     )
-    
+
     if (wouldOverlap) {
       logger.warn('Cannot add lyric section - would overlap with existing section')
       return
     }
-    
+
     const newSection: LyricSection = {
       id: uuidv4(),
       startTime,
       endTime,
     }
-    
-    setLyricSections(prev => [...prev, newSection].sort((a, b) => a.startTime - b.startTime))
+
+    change(prev => ({
+      ...prev,
+      lyricSections: [...prev.lyricSections, newSection].sort((a, b) => a.startTime - b.startTime),
+    }))
     setSelectedSectionId(newSection.id)
     logger.info('Lyric section added:', newSection.id, 'from', startTime, 'to', endTime)
-  }, [lyricSections])
-  
+  }, [lyricSections, change])
+
   const removeLyricSection = useCallback((id: string) => {
-    // Find the section to get its time range
-    const sectionToRemove = lyricSections.find(s => s.id === id)
-    
-    if (sectionToRemove) {
-      // Remove all segments within this section's time range
-      setSegments(prev => prev.filter(seg => 
-        seg.endTime <= sectionToRemove.startTime || seg.startTime >= sectionToRemove.endTime
-      ))
-    }
-    
-    // Remove the section itself
-    setLyricSections(prev => prev.filter(section => section.id !== id))
-    
-    if (selectedSectionId === id) {
-      setSelectedSectionId(null)
-    }
+    // The section goes with every line inside its time range
+    change(prev => {
+      const sectionToRemove = prev.lyricSections.find(s => s.id === id)
+      if (!sectionToRemove) return prev
+      return {
+        segments: prev.segments.filter(seg =>
+          seg.endTime <= sectionToRemove.startTime || seg.startTime >= sectionToRemove.endTime
+        ),
+        lyricSections: prev.lyricSections.filter(section => section.id !== id),
+      }
+    })
+
+    setSelectedSectionId(current => (current === id ? null : current))
     setSelectedSegmentId(null)
     logger.debug('Lyric section and its segments removed:', id)
-  }, [selectedSectionId, lyricSections])
-  
+  }, [change])
+
+  // Resize a section; its lines stretch proportionally to fill the new bounds
   const updateLyricSection = useCallback((id: string, updates: Partial<LyricSection>) => {
-    // Update section first, then redistribute segments based on new bounds
-    setLyricSections(prev => {
-      const currentSection = prev.find(s => s.id === id)
+    change(prev => {
+      const currentSection = prev.lyricSections.find(s => s.id === id)
       if (!currentSection) return prev
-      
+
       const newStartTime = updates.startTime ?? currentSection.startTime
       const newEndTime = updates.endTime ?? currentSection.endTime
-      
-      // Update segments to fit new section bounds
-      setSegments(prevSegments => {
-        // Find segments that overlap with the CURRENT section bounds
-        const segmentsInSection = prevSegments.filter(seg => 
-          seg.startTime < currentSection.endTime && seg.endTime > currentSection.startTime
-        )
-        
-        if (segmentsInSection.length === 0) return prevSegments
-        
-        // Get the actual bounds of the segments
-        const actualFirstStart = Math.min(...segmentsInSection.map(s => s.startTime))
-        const actualLastEnd = Math.max(...segmentsInSection.map(s => s.endTime))
-        const actualSegmentsDuration = actualLastEnd - actualFirstStart
-        
-        // Prevent division by zero
-        if (actualSegmentsDuration === 0) return prevSegments
-        
-        // Get IDs of segments in section
-        const segmentIdsInSection = new Set(segmentsInSection.map(s => s.id))
-        
-        // New section duration
-        const newSectionDuration = newEndTime - newStartTime
-        
-        // Redistribute each segment proportionally to fill new section bounds
-        return prevSegments.map(seg => {
-          if (segmentIdsInSection.has(seg.id)) {
-            // Calculate relative position (0 to 1) within the current segment span
-            const relativeStart = (seg.startTime - actualFirstStart) / actualSegmentsDuration
-            const relativeEnd = (seg.endTime - actualFirstStart) / actualSegmentsDuration
-            
-            // Map to new section bounds - segments always fill from start to end
-            const newSegStart = newStartTime + (relativeStart * newSectionDuration)
-            const newSegEnd = newStartTime + (relativeEnd * newSectionDuration)
-            
-            return {
-              ...seg,
-              startTime: newSegStart,
-              endTime: newSegEnd,
-            }
-          }
-          return seg
-        })
+
+      const nextSections = prev.lyricSections
+        .map(section => (section.id === id ? { ...section, ...updates } : section))
+        .sort((a, b) => a.startTime - b.startTime)
+
+      // Lines overlapping the section's current bounds
+      const segmentsInSection = prev.segments.filter(seg =>
+        seg.startTime < currentSection.endTime && seg.endTime > currentSection.startTime
+      )
+      if (segmentsInSection.length === 0) return { ...prev, lyricSections: nextSections }
+
+      const actualFirstStart = Math.min(...segmentsInSection.map(s => s.startTime))
+      const actualLastEnd = Math.max(...segmentsInSection.map(s => s.endTime))
+      const actualSegmentsDuration = actualLastEnd - actualFirstStart
+      if (actualSegmentsDuration === 0) return { ...prev, lyricSections: nextSections }
+
+      const segmentIdsInSection = new Set(segmentsInSection.map(s => s.id))
+      const newSectionDuration = newEndTime - newStartTime
+
+      // Map each line's relative position (0 to 1) onto the new bounds
+      const nextSegments = prev.segments.map(seg => {
+        if (!segmentIdsInSection.has(seg.id)) return seg
+        const relativeStart = (seg.startTime - actualFirstStart) / actualSegmentsDuration
+        const relativeEnd = (seg.endTime - actualFirstStart) / actualSegmentsDuration
+        return {
+          ...seg,
+          startTime: newStartTime + (relativeStart * newSectionDuration),
+          endTime: newStartTime + (relativeEnd * newSectionDuration),
+        }
       })
-      
-      // Update section
-      return prev.map(section => {
-        if (section.id !== id) return section
-        return { ...section, ...updates }
-      }).sort((a, b) => a.startTime - b.startTime)
-    })
-  }, [])
-  
+
+      return { segments: nextSegments, lyricSections: nextSections }
+    }, `section-resize:${id}`)
+  }, [change])
+
   // Slide a section and the lines inside it to a new start, keeping their timing
   const moveLyricSection = useCallback((id: string, startTime: number) => {
-    const section = lyricSections.find(s => s.id === id)
-    if (!section) return
-    const delta = startTime - section.startTime
-    if (delta === 0) return
+    change(prev => {
+      const section = prev.lyricSections.find(s => s.id === id)
+      if (!section) return prev
+      const delta = startTime - section.startTime
+      if (delta === 0) return prev
 
-    setSegments(prev => sortSegmentsByTime(prev.map(seg =>
-      seg.startTime >= section.startTime && seg.endTime <= section.endTime
-        ? updateSegmentTiming(seg, seg.startTime + delta, seg.endTime + delta)
-        : seg
-    )))
-    setLyricSections(prev => prev
-      .map(s => s.id === id ? { ...s, startTime: s.startTime + delta, endTime: s.endTime + delta } : s)
-      .sort((a, b) => a.startTime - b.startTime)
-    )
-  }, [lyricSections])
+      return {
+        segments: sortSegmentsByTime(prev.segments.map(seg =>
+          isInside(seg, section)
+            ? updateSegmentTiming(seg, seg.startTime + delta, seg.endTime + delta)
+            : seg
+        )),
+        lyricSections: prev.lyricSections
+          .map(s => s.id === id ? { ...s, startTime: s.startTime + delta, endTime: s.endTime + delta } : s)
+          .sort((a, b) => a.startTime - b.startTime),
+      }
+    }, `section-move:${id}`)
+  }, [change])
 
   const selectLyricSection = useCallback((id: string | null) => {
     setSelectedSectionId(id)
@@ -583,7 +547,7 @@ export function useTimeline(currentTime: number = 0, mediaDuration: number = 0):
       setSelectedSegmentId(null)
     }
   }, [])
-  
+
   return {
     segments,
     lyricSections,
@@ -605,8 +569,11 @@ export function useTimeline(currentTime: number = 0, mediaDuration: number = 0):
     importLyrics,
     appendLyrics,
     retimeFromSegment,
-    undoRetime,
-    canUndoRetime,
+    replaceAll,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     setZoom,
     setScrollPosition,
     getSegmentAtTime,

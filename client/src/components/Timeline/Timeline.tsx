@@ -1,6 +1,6 @@
 import { useRef, useCallback, useMemo, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Space, ZoomIn, ZoomOut, Gauge, Undo2, ArrowRightFromLine, ArrowLeft, ArrowLeftToLine, ArrowRightToLine, RotateCcw } from 'lucide-react'
+import { Space, ZoomIn, ZoomOut, Gauge, Undo2, Redo2, Keyboard, ArrowRightFromLine, ArrowLeft, ArrowLeftToLine, ArrowRightToLine, RotateCcw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area'
@@ -10,6 +10,7 @@ import { StageSizeToggle } from '@/components/VideoPlayer/StageSizeToggle'
 import { TimelineWaveform } from './TimelineWaveform'
 import { cn } from '@/utils/cn'
 import { formatTime } from '@/utils'
+import { MIN_ZOOM, MAX_ZOOM, MOD_LABEL } from '@/hooks'
 import type { Waveform } from '@/hooks'
 
 /** While scrubbing, pointer within this many px of an edge auto-scrolls the timeline */
@@ -56,8 +57,12 @@ interface TimelineProps {
   /** Pressing the timeline stops playback */
   onPause?: () => void
   onZoom: (zoom: number) => void
-  onUndoRetime: () => void
-  canUndoRetime: boolean
+  onUndo: () => void
+  onRedo: () => void
+  canUndo: boolean
+  canRedo: boolean
+  /** Opens the keyboard shortcuts list (desktop toolbar button) */
+  onShowShortcuts?: () => void
   /** Auto-time panel is open. On desktop `retimePanel` renders under the toolbar; on mobile
    * the parent shows it in the docked sheet instead and leaves `retimePanel` undefined. */
   retimeOpen: boolean
@@ -101,8 +106,11 @@ export function Timeline({
   onSeek,
   onPause,
   onZoom,
-  onUndoRetime,
-  canUndoRetime,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+  onShowShortcuts,
   retimeOpen,
   onRetimeToggle,
   retimePanel,
@@ -559,32 +567,66 @@ export function Timeline({
             <Gauge className="w-4 h-4 sm:mr-1" />
             <span className="hidden sm:inline">Auto-time</span>
           </Button>
-          {canUndoRetime && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onUndoRetime}
-              aria-label="Undo auto-time"
-              title="Undo the last auto-time"
-            >
-              <Undo2 className="w-4 h-4 sm:mr-1" />
-              <span className="hidden sm:inline">Undo auto-time</span>
-            </Button>
-          )}
         </div>
         <div className="flex items-center gap-1 sm:gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label="Undo"
+            title={`Undo (${MOD_LABEL}+Z)`}
+          >
+            <Undo2 className="w-4 h-4" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label="Redo"
+            title={`Redo (${MOD_LABEL}+Shift+Z)`}
+          >
+            <Redo2 className="w-4 h-4" />
+          </Button>
           {stageSize && onStageSizeChange && (
             <StageSizeToggle size={stageSize} onChange={onStageSizeChange} />
           )}
-          <Button variant="ghost" size="icon" onClick={handleZoomOut} disabled={timelineState.zoom <= 0.5} aria-label="Zoom out">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleZoomOut}
+            disabled={timelineState.zoom <= MIN_ZOOM}
+            aria-label="Zoom out"
+            title="Zoom out (−)"
+          >
             <ZoomOut className="w-4 h-4" />
           </Button>
           <span className="hidden sm:block text-sm text-muted-foreground w-12 text-center">
             {Math.round(timelineState.zoom * 100)}%
           </span>
-          <Button variant="ghost" size="icon" onClick={handleZoomIn} disabled={timelineState.zoom >= 4} aria-label="Zoom in">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleZoomIn}
+            disabled={timelineState.zoom >= MAX_ZOOM}
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+          >
             <ZoomIn className="w-4 h-4" />
           </Button>
+          {onShowShortcuts && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="max-lg:hidden"
+              onClick={onShowShortcuts}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+            >
+              <Keyboard className="w-4 h-4" />
+            </Button>
+          )}
         </div>
       </div>
 

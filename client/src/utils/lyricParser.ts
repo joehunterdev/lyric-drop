@@ -14,6 +14,64 @@ export function parseLyricsToLines(text: string): string[] {
     .filter(line => line.length > 0)
 }
 
+/** A lyric line or a gap, sized in "slots" - one slot is one line's share of the section */
+export interface LyricLayoutItem {
+  text: string
+  type: SegmentType
+  slots: number
+}
+
+/**
+ * Parse lyrics into lines and gaps. One empty line is a normal verse break; every further
+ * empty line in a row adds one line's worth of gap before the next line. Whitespace-only
+ * lines count as empty, and empty lines before the first or after the last line are ignored.
+ */
+export function parseLyricsWithGaps(text: string): LyricLayoutItem[] {
+  const items: LyricLayoutItem[] = []
+  let emptyRun = 0
+
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) {
+      emptyRun++
+      continue
+    }
+    if (items.length > 0 && emptyRun > 1) {
+      items.push({ text: '', type: SegmentType.SPACER, slots: emptyRun - 1 })
+    }
+    items.push({ text: line, type: SegmentType.LYRIC, slots: 1 })
+    emptyRun = 0
+  }
+
+  return items
+}
+
+/**
+ * Lay lines and gaps out back to back across a time range, each taking its share by slots
+ */
+export function layoutLyricItems(
+  items: (LyricLayoutItem & { id: string })[],
+  startTime: number,
+  endTime: number
+): LyricSegment[] {
+  const totalSlots = items.reduce((sum, item) => sum + item.slots, 0)
+  if (totalSlots === 0) return []
+
+  const slotDuration = (endTime - startTime) / totalSlots
+  let slot = 0
+  return items.map(item => {
+    const segment: LyricSegment = {
+      id: item.id,
+      text: item.text,
+      type: item.type,
+      startTime: startTime + slot * slotDuration,
+      endTime: startTime + (slot + item.slots) * slotDuration,
+    }
+    slot += item.slots
+    return segment
+  })
+}
+
 /**
  * Create lyric segments from lines with automatic timing
  * Distributes lyrics evenly across the video duration
