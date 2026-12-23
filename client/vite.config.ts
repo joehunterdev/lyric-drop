@@ -2,7 +2,7 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
-import { readFileSync } from 'fs'
+import { existsSync, readdirSync, readFileSync } from 'fs'
 
 // Production CSP lives in public/.htaccess. Reading it here means `npm run preview` serves the
 // built app with the exact same policy, so violations show up in the console before deploying.
@@ -23,14 +23,27 @@ const appVersion: string = JSON.parse(
   readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')
 ).version
 
+// Personal-use fonts kept on this machine only (client/local-fonts, gitignored). The dev server
+// serves them straight from disk; they're never imported, so a build can't pick them up.
+function readLocalFonts(): Record<string, string> {
+  const dir = path.resolve(__dirname, 'local-fonts')
+  if (!existsSync(dir)) return {}
+  return Object.fromEntries(
+    readdirSync(dir)
+      .filter(file => /\.(ttf|otf|woff2?)$/i.test(file))
+      .map(file => [path.parse(file).name, `/local-fonts/${encodeURIComponent(file)}`])
+  )
+}
+
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), '')
   
   return {
     plugins: [react(), tailwindcss()],
     define: {
       __APP_VERSION__: JSON.stringify(appVersion),
+      __LOCAL_FONTS__: JSON.stringify(command === 'serve' ? readLocalFonts() : {}),
     },
     resolve: {
       alias: {

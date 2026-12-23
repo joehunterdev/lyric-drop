@@ -6,54 +6,22 @@ export interface FontOption {
   /** Weights the font actually ships - others are faked by the browser */
   weights: number[]
   category: 'display' | 'sans' | 'serif' | 'handwriting' | 'mono'
-  /** bundled: Fontsource package; file: a font file in assets/fonts/display; system: always there */
-  source: 'bundled' | 'file' | 'system'
+  /** bundled: Fontsource package; local: a file in client/local-fonts, dev server only; system: always there */
+  source: 'bundled' | 'local' | 'system'
   /** Free for personal use only - commercial use needs a license from the designer */
   personalUse?: boolean
 }
 
 /**
- * Display fonts shipped as files (licenses in assets/fonts/display/licenses). Most are free
- * for personal use only, so the picker shows a disclaimer when one is picked.
- * `new URL(..., import.meta.url)` makes Vite bundle each file without loading it up front.
+ * Fonts in client/local-fonts (gitignored), family name -> URL. The file name is the family name.
+ * Filled in by vite.config.ts on the dev server only - always empty in a build, because most of
+ * these fonts may not be redistributed.
  */
-const DISPLAY_FONT_FILES: Record<string, string> = {
-  'Avigea': new URL('../assets/fonts/display/avigea.woff2', import.meta.url).href,
-  'Bad Coma': new URL('../assets/fonts/display/bad-coma.ttf', import.meta.url).href,
-  'Billo': new URL('../assets/fonts/display/billo.ttf', import.meta.url).href,
-  'Bright Sunlist': new URL('../assets/fonts/display/bright-sunlist.otf', import.meta.url).href,
-  'Chinese Dragon': new URL('../assets/fonts/display/chinese-dragon.ttf', import.meta.url).href,
-  'Crowned': new URL('../assets/fonts/display/crowned.otf', import.meta.url).href,
-  'Crows': new URL('../assets/fonts/display/crows.ttf', import.meta.url).href,
-  'Curse of the Zombie': new URL('../assets/fonts/display/curse-of-the-zombie.ttf', import.meta.url).href,
-  'Cute Days': new URL('../assets/fonts/display/cute-days.ttf', import.meta.url).href,
-  'Finger Printed': new URL('../assets/fonts/display/finger-printed.ttf', import.meta.url).href,
-  'Heartless': new URL('../assets/fonts/display/heartless.ttf', import.meta.url).href,
-  'Hoshiko Satsuki': new URL('../assets/fonts/display/hoshiko-satsuki.ttf', import.meta.url).href,
-  'Infected': new URL('../assets/fonts/display/infected.ttf', import.meta.url).href,
-  'Ithornet': new URL('../assets/fonts/display/ithornet.otf', import.meta.url).href,
-  'Jack Input': new URL('../assets/fonts/display/jackinput.ttf', import.meta.url).href,
-  'Milesdane': new URL('../assets/fonts/display/milesdane.otf', import.meta.url).href,
-  'Modern Thrash': new URL('../assets/fonts/display/modern-thrash.otf', import.meta.url).href,
-  'Oriental Chicken': new URL('../assets/fonts/display/oriental-chicken.ttf', import.meta.url).href,
-  'Panic': new URL('../assets/fonts/display/panic.ttf', import.meta.url).href,
-  'Punk Kid': new URL('../assets/fonts/display/punk-kid.ttf', import.meta.url).href,
-  'Retro Blendy': new URL('../assets/fonts/display/retro-blendy.otf', import.meta.url).href,
-  'Sakuna': new URL('../assets/fonts/display/sakuna.ttf', import.meta.url).href,
-  'Scarecrow': new URL('../assets/fonts/display/scarecrow.ttf', import.meta.url).href,
-  'Sectar': new URL('../assets/fonts/display/sectar.otf', import.meta.url).href,
-  'Seven Swordsmen': new URL('../assets/fonts/display/seven-swordsmen.ttf', import.meta.url).href,
-  'Shadowed Serif': new URL('../assets/fonts/display/shadowed-serif.ttf', import.meta.url).href,
-  'Shadows Fright': new URL('../assets/fonts/display/shadows-fright.ttf', import.meta.url).href,
-  'Sketsa Ramadhan': new URL('../assets/fonts/display/sketsa-ramadhan.otf', import.meta.url).href,
-  'Soopafresh': new URL('../assets/fonts/display/soopafresh.ttf', import.meta.url).href,
-  'Space Age': new URL('../assets/fonts/display/space-age.ttf', import.meta.url).href,
-  'Sweety Rasty': new URL('../assets/fonts/display/sweety-rasty.otf', import.meta.url).href,
-  'Syamsiah Arabic': new URL('../assets/fonts/display/syamsiah-arabic.ttf', import.meta.url).href,
-}
+const LOCAL_FONT_FILES: Record<string, string> = __LOCAL_FONTS__
 
 /**
- * Curated fonts that suit lyric videos. Adding a font is one line here.
+ * Curated fonts that suit lyric videos. Bundled fonts must be open-licensed (OFL / Apache),
+ * since the build redistributes them.
  */
 export const FONT_OPTIONS: FontOption[] = [
   { family: 'Arial', weights: [400, 700], category: 'sans', source: 'system' },
@@ -68,11 +36,19 @@ export const FONT_OPTIONS: FontOption[] = [
   { family: 'Playfair Display', weights: [400, 700, 900], category: 'serif', source: 'bundled' },
   { family: 'Permanent Marker', weights: [400], category: 'handwriting', source: 'bundled' },
   { family: 'Space Mono', weights: [400, 700], category: 'mono', source: 'bundled' },
-  ...Object.keys(DISPLAY_FONT_FILES).map((family): FontOption => ({
+  { family: 'Creepster', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Metal Mania', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'New Rocker', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Rubik Wet Paint', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Rye', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Orbitron', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Monoton', weights: [400], category: 'display', source: 'bundled' },
+  { family: 'Pacifico', weights: [400], category: 'handwriting', source: 'bundled' },
+  ...Object.keys(LOCAL_FONT_FILES).map((family): FontOption => ({
     family,
     weights: [400],
     category: 'display',
-    source: 'file',
+    source: 'local',
     personalUse: true,
   })),
 ]
@@ -145,12 +121,20 @@ const FONT_LOADERS: Record<string, () => Promise<unknown>> = {
     import('@fontsource/space-mono/latin-400.css'),
     import('@fontsource/space-mono/latin-700.css'),
   ]),
+  'Creepster': () => import('@fontsource/creepster/latin-400.css'),
+  'Metal Mania': () => import('@fontsource/metal-mania/latin-400.css'),
+  'New Rocker': () => import('@fontsource/new-rocker/latin-400.css'),
+  'Rubik Wet Paint': () => import('@fontsource/rubik-wet-paint/latin-400.css'),
+  'Rye': () => import('@fontsource/rye/latin-400.css'),
+  'Orbitron': () => import('@fontsource/orbitron/latin-400.css'),
+  'Monoton': () => import('@fontsource/monoton/latin-400.css'),
+  'Pacifico': () => import('@fontsource/pacifico/latin-400.css'),
 }
 
 const requestedFonts = new Map<string, Promise<unknown>>()
 
-async function loadDisplayFontFile(family: string): Promise<void> {
-  const face = new FontFace(family, `url("${DISPLAY_FONT_FILES[family]}")`)
+async function loadLocalFontFile(family: string): Promise<void> {
+  const face = new FontFace(family, `url("${LOCAL_FONT_FILES[family]}")`)
   await face.load()
   document.fonts.add(face)
 }
@@ -158,8 +142,8 @@ async function loadDisplayFontFile(family: string): Promise<void> {
 function loadBundledFontCss(family: string): Promise<unknown> {
   let request = requestedFonts.get(family)
   if (!request) {
-    const load = family in DISPLAY_FONT_FILES
-      ? () => loadDisplayFontFile(family)
+    const load = family in LOCAL_FONT_FILES
+      ? () => loadLocalFontFile(family)
       : FONT_LOADERS[family]
     request = (load?.() ?? Promise.resolve()).catch(error => {
       requestedFonts.delete(family)
@@ -178,7 +162,7 @@ function loadBundledFontCss(family: string): Promise<unknown> {
 export async function ensureFontLoaded(family: string, weight: number): Promise<boolean> {
   const font = findFontOption(family)
   if (font?.source === 'system') return true
-  if (font?.source === 'bundled' || font?.source === 'file') {
+  if (font?.source === 'bundled' || font?.source === 'local') {
     try {
       await loadBundledFontCss(family)
     } catch (error) {

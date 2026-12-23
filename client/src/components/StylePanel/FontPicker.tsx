@@ -94,15 +94,19 @@ export function FontPicker({ family, weight, onChange }: FontPickerProps) {
                   </SelectItem>
                 ))}
               </SelectGroup>
-              <SelectSeparator />
-              <SelectGroup>
-                <SelectLabel>Display - personal use only</SelectLabel>
-                {PERSONAL_USE_FONTS.map(font => (
-                  <SelectItem key={font.family} value={font.family}>
-                    <FontPreview font={font} />
-                  </SelectItem>
-                ))}
-              </SelectGroup>
+              {PERSONAL_USE_FONTS.length > 0 && (
+                <>
+                  <SelectSeparator />
+                  <SelectGroup>
+                    <SelectLabel>Local only - personal use</SelectLabel>
+                    {PERSONAL_USE_FONTS.map(font => (
+                      <SelectItem key={font.family} value={font.family}>
+                        <FontPreview font={font} />
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </>
+              )}
               {customFonts.length > 0 && (
                 <>
                   <SelectSeparator />
@@ -159,7 +163,7 @@ export function FontPicker({ family, weight, onChange }: FontPickerProps) {
       )}
       {status === 'error' && (
         <p className="pl-[5.75rem] text-xs text-orange-400 flex items-center gap-1">
-          <AlertTriangle className="w-3 h-3" /> Font couldn't load - check your connection
+          <AlertTriangle className="w-3 h-3" /> Font couldn't load - check your connection or pick another
         </p>
       )}
       {isPersonalUse && (
